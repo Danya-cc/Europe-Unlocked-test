@@ -4,6 +4,8 @@
 
 Рабочий бот [@Europe_Unlocked_posting_bot](https://t.me/Europe_Unlocked_posting_bot) принимает текст в личном чате владельца. Отправьте тему или свои заметки. После ответа напишите правку обычным сообщением. Команда `/draft` возвращает последний черновик, `/new` начинает новый пост. Отправка в канал в облачном обработчике отсутствует.
 
+После `/start` под полем ввода появится ряд кнопок «Новый пост», «Черновик» и «Помощь». Они вызывают те же действия, что и команды `/new`, `/draft` и `/help`. Кнопка «Черновик» показывает последнюю готовую версию текущего поста.
+
 Функция [kira-editor](../../../supabase/functions/kira-editor/index.ts) работает в [проекте Europe Unlocked](https://supabase.com/dashboard/project/mnynxmbigptxcvuqsste/functions). Она читает ключи `Europe_Unlocked_posting_bot` и `DEEPSEEK_API_KEY` из Edge Function Secrets. ID владельца хранится в закрытой таблице `posting.telegram_editor`. Для этого режима локальный файл с ключами не требуется.
 
 ### Повторное развёртывание

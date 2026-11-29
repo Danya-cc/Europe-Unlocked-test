@@ -1,7 +1,18 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { generateDraft } from "./editor.mjs";
 
-const intro = "Пришли тему, вопрос читателя или свои заметки. Я подготовлю черновик в стиле Киры и пришлю его сюда.\n\nЗатем можешь написать, что поправить. /new начинает новый пост, /draft возвращает текущий текст.";
+const buttons = new Map([
+  ["Новый пост", "/new"],
+  ["Черновик", "/draft"],
+  ["Помощь", "/help"],
+]);
+const replyKeyboard = {
+  keyboard: [Array.from(buttons.keys(), text => ({text}))],
+  resize_keyboard: true,
+  is_persistent: true,
+};
+const intro = "Пришли тему, вопрос читателя или свои заметки. Я подготовлю черновик в стиле Киры и пришлю его сюда.\n\nЧтобы внести правки, ответь обычным сообщением. Когда захочешь сменить тему, нажми «Новый пост».";
+const help = "«Новый пост» — начать работу над другой темой.\n\n«Черновик» — посмотреть последнюю версию поста, над которым мы сейчас работаем.\n\nДля правки просто напиши, что изменить. Например, «сократи вступление и оставь пример».";
 const sample = "Напиши короткий пост-памятку о том, как сравнить даты двух гостиничных броней перед поездкой. Только бытовой пример, без визовых требований, клиентских историй и призыва к покупке.";
 const json = (data, status = 200) => Response.json(data, {status});
 
@@ -62,8 +73,9 @@ export function privateText(update) {
 }
 
 async function prepare(tx, owner, text, key) {
-  const command = text.split(/\s/, 1)[0].split("@", 1)[0];
-  if (command === "/start" || command === "/help") return intro;
+  const command = buttons.get(text) ?? text.split(/\s/, 1)[0].split("@", 1)[0];
+  if (command === "/start") return intro;
+  if (command === "/help") return help;
   if (!text) return "Пока я принимаю текст. Пришли тему или заметки сообщением.";
   if (command === "/new") {
     await tx`update posting.drafts set status='archived' where owner_id=${owner} and channel_id is null and status='editing'`;
@@ -120,7 +132,7 @@ async function privateReply(db, config, msg) {
   // The only sendMessage destination is the verified private chat of the editor.
   try {
     await telegram(config.token, "sendMessage", {chat_id: msg.sender, text: claim,
-      link_preview_options: {is_disabled: true}});
+      link_preview_options: {is_disabled: true}, reply_markup: replyKeyboard});
   } catch (error) {
     if (safeReason(error) === "TELEGRAM_429") {
       await db`update posting.telegram_replies set sending_at=null where update_id=${msg.id}`;
