@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { generateDraft } from "./editor.mjs";
+import { telegramMessage } from "./post.mjs";
 
 const buttons = new Map([
   ["Новый пост", "/new"],
@@ -69,7 +70,15 @@ export function privateText(update) {
   const m = update?.message;
   if (!Number.isSafeInteger(update?.update_id) || !Number.isSafeInteger(m?.from?.id) || m.from.is_bot ||
       m.chat?.type !== "private" || m.chat.id !== m.from.id || m.from.id <= 0) return null;
-  return {id: update.update_id, sender: m.from.id, text: (m.text ?? "").trim()};
+  let text = m.text ?? "";
+  // Telegram sends a masked link's address separately from the visible words.
+  const links = (m.entities ?? []).filter(e => e.type === "text_link" && /^https?:\/\//iu.test(e.url))
+    .sort((a, b) => b.offset - a.offset);
+  for (const {offset, length, url} of links) {
+    const end = offset + length;
+    text = text.slice(0, offset) + "[" + text.slice(offset, end) + "](" + url + ")" + text.slice(end);
+  }
+  return {id: update.update_id, sender: m.from.id, text: text.trim()};
 }
 
 async function prepare(tx, owner, text, key) {
@@ -131,7 +140,7 @@ async function privateReply(db, config, msg) {
   if (!claim) return;
   // The only sendMessage destination is the verified private chat of the editor.
   try {
-    await telegram(config.token, "sendMessage", {chat_id: msg.sender, text: claim,
+    await telegram(config.token, "sendMessage", {chat_id: msg.sender, ...telegramMessage(claim),
       link_preview_options: {is_disabled: true}, reply_markup: replyKeyboard});
   } catch (error) {
     if (safeReason(error) === "TELEGRAM_429") {
