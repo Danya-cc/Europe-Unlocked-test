@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+**/.venv/
+**/__pycache__/
+*.pyc
+/supabase/.temp/
+/supabase/.branches/
+/Телеграмм/
+/VISA_AGENCY_PROJECT_CONTEXT.md

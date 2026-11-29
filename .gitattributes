@@ -1,0 +1,3 @@
+/telegram/editorial/*.md -text
+*.sql text eol=lf
+*.py text eol=lf
