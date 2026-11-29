@@ -1,0 +1,3 @@
+[functions.kira-editor]
+# Telegram authenticates using X-Telegram-Bot-Api-Secret-Token.
+verify_jwt = false

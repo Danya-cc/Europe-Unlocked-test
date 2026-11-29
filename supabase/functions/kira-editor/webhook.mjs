@@ -1,0 +1,155 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { generateDraft } from "./editor.mjs";
+
+const intro = "Пришли тему, вопрос читателя или свои заметки. Я подготовлю черновик в стиле Киры и пришлю его сюда.\n\nЗатем можешь написать, что поправить. /new начинает новый пост, /draft возвращает текущий текст.";
+const sample = "Напиши короткий пост-памятку о том, как сравнить даты двух гостиничных броней перед поездкой. Только бытовой пример, без визовых требований, клиентских историй и призыва к покупке.";
+const json = (data, status = 200) => Response.json(data, {status});
+
+function webhookSecret(token) {
+  return createHmac("sha256", token).update("Europe Unlocked/kira-editor/webhook/v1").digest("hex");
+}
+
+function safeReason(error) {
+  const message = error?.message ?? "";
+  if (/^(DEEPSEEK_(\d{3}|FORMAT)|TELEGRAM_\d{3}|EDITORIAL_\w+|BUSY)$/.test(message)) return message;
+  if (error?.name === "TimeoutError" || error?.name === "AbortError") return "TIMEOUT";
+  return "SERVICE_ERROR";
+}
+
+async function telegram(token, method, params = {}) {
+  const response = await fetch("https://api.telegram.org/bot" + token + "/" + method, {
+    method: "POST", signal: AbortSignal.timeout(12000), headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(params),
+  });
+  if (!response.ok) throw new Error("TELEGRAM_" + response.status);
+  const answer = await response.json();
+  if (!answer.ok) throw new Error("TELEGRAM_" + (answer.error_code || 500));
+  return answer.result;
+}
+
+async function activate(req, db, config) {
+  const nonce = req.headers.get("X-Setup-Nonce") ?? "";
+  if (!/^[0-9a-f]{64}$/.test(nonce)) return json({ok: false}, 403);
+  const digest = createHash("sha256").update(nonce).digest("hex");
+  const granted = await db`update posting.telegram_editor set setup_digest=null, setup_expires_at=null
+    where singleton and setup_digest=${digest} and setup_expires_at > now() returning singleton`;
+  if (!granted.length) return json({ok: false}, 403);
+
+  const me = await telegram(config.token, "getMe");
+  if (me.username?.toLowerCase() !== "europe_unlocked_posting_bot") return json({reason:"WRONG_BOT"}, 409);
+  const old = await telegram(config.token, "getWebhookInfo");
+  if (old.url && old.url !== config.url) return json({reason:"DIFFERENT_WEBHOOK"}, 409);
+  await telegram(config.token, "setWebhook", {
+    url: config.url, secret_token: webhookSecret(config.token), allowed_updates: ["message"],
+    max_connections: 1, drop_pending_updates: false,
+  });
+  const hook = await telegram(config.token, "getWebhookInfo");
+  const status = {username: me.username, webhook: hook.url === config.url,
+    allowed_updates: hook.allowed_updates, pending_updates: hook.pending_update_count};
+  try {
+    const preview = await generateDraft(db, [], sample, config.deepseek);
+    return json({...status, model_test: preview.kind, sample_length: preview.text.length});
+  } catch (error) {
+    return json({...status, model_test: safeReason(error)});
+  }
+}
+
+export function privateText(update) {
+  const m = update?.message;
+  if (!Number.isSafeInteger(update?.update_id) || !Number.isSafeInteger(m?.from?.id) || m.from.is_bot ||
+      m.chat?.type !== "private" || m.chat.id !== m.from.id || m.from.id <= 0) return null;
+  return {id: update.update_id, sender: m.from.id, text: (m.text ?? "").trim()};
+}
+
+async function prepare(tx, owner, text, key) {
+  const command = text.split(/\s/, 1)[0].split("@", 1)[0];
+  if (command === "/start" || command === "/help") return intro;
+  if (!text) return "Пока я принимаю текст. Пришли тему или заметки сообщением.";
+  if (command === "/new") {
+    await tx`update posting.drafts set status='archived' where owner_id=${owner} and channel_id is null and status='editing'`;
+    return "Начинаем новый пост. Пришли тему или заметки.";
+  }
+  const [active] = await tx`select id from posting.drafts where owner_id=${owner}
+    and channel_id is null and status='editing'`;
+  if (command === "/draft") {
+    if (active) {
+      const [last] = await tx`select body from posting.versions where draft_id=${active.id} and kind='draft'
+        order by id desc limit 1`;
+      if (last) return last.body;
+    }
+    return "Готового черновика пока нет. Пришли тему.";
+  }
+  if (command.startsWith("/")) return intro;
+  const history = active ? await tx`select instruction, kind, body from (
+    (select id, instruction, kind, body from posting.versions where draft_id=${active.id} order by id limit 1)
+    union
+    (select id, instruction, kind, body from posting.versions where draft_id=${active.id} order by id desc limit 5)
+    ) v order by id` : [];
+  let reply;
+  try { reply = await generateDraft(tx, history, text, key); }
+  catch (error) {
+    const why = safeReason(error);
+    console.warn("editor", why);
+    if (why === "DEEPSEEK_402") return "DeepSeek сообщил, что на API-счёте недостаточно средств. После пополнения пришли тему ещё раз.";
+    if (why === "DEEPSEEK_401") return "DeepSeek отклонил ключ. После обновления ключа пришли тему ещё раз.";
+    return "Не удалось подготовить ответ. Попробуй прислать сообщение ещё раз.";
+  }
+  const draft = active ?? (await tx`insert into posting.drafts (owner_id) values (${owner}) returning id`)[0];
+  await tx`insert into posting.versions (draft_id,instruction,kind,body)
+    values (${draft.id},${text},${reply.kind},${reply.text})`;
+  return reply.text;
+}
+
+async function privateReply(db, config, msg) {
+  const [editor] = await db`select owner_id from posting.telegram_editor where singleton`;
+  if (!editor || String(msg.sender) !== String(editor.owner_id)) return;
+  const claim = await db.begin(async tx => {
+    const [lock] = await tx`select pg_try_advisory_xact_lock(${msg.sender}::bigint) as acquired`;
+    if (!lock.acquired) throw new Error("BUSY");
+    const [prior] = await tx`select body,sending_at from posting.telegram_replies where update_id=${msg.id}`;
+    if (prior?.sending_at) return null;
+    if (prior) {
+      await tx`update posting.telegram_replies set sending_at=now() where update_id=${msg.id}`;
+      return prior.body;
+    }
+    const body = await prepare(tx, msg.sender, msg.text, config.deepseek);
+    await tx`insert into posting.telegram_replies (update_id,body,sending_at) values (${msg.id},${body},now())`;
+    return body;
+  });
+  if (!claim) return;
+  // The only sendMessage destination is the verified private chat of the editor.
+  try {
+    await telegram(config.token, "sendMessage", {chat_id: msg.sender, text: claim,
+      link_preview_options: {is_disabled: true}});
+  } catch (error) {
+    if (safeReason(error) === "TELEGRAM_429") {
+      await db`update posting.telegram_replies set sending_at=null where update_id=${msg.id}`;
+      throw error;
+    }
+    // A timeout could follow successful delivery. /draft retrieves the saved copy.
+    console.warn("private delivery", safeReason(error));
+    return;
+  }
+  await db`update posting.telegram_replies set delivered_at=now() where update_id=${msg.id}`;
+}
+
+export async function handle(req, db, config) {
+  if (req.method !== "POST") return json({ok: false}, 405);
+  try {
+    if (!config.token || !config.deepseek) return json({reason: "MISSING_SECRET"}, 503);
+    if (new URL(req.url).pathname.endsWith("/setup")) return await activate(req, db, config);
+    const header = req.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
+    const expected = webhookSecret(config.token);
+    if (!/^[0-9a-f]{64}$/.test(header) ||
+        !timingSafeEqual(new TextEncoder().encode(header), new TextEncoder().encode(expected))) {
+      return json({ok: false}, 403);
+    }
+    const msg = privateText(await req.json());
+    if (msg) await privateReply(db, config, msg);
+    return json({ok: true});
+  } catch (error) {
+    const reason = safeReason(error);
+    console.warn("kira-editor", reason);
+    return json({ok: false, reason}, 503);
+  }
+}
