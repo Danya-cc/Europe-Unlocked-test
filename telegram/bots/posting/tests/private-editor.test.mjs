@@ -3,7 +3,47 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { generateDraft, selectExamples } from "../../../../supabase/functions/kira-editor/editor.mjs";
 import { composePost, footer, telegramMessage } from "../../../../supabase/functions/kira-editor/post.mjs";
-import { privateText } from "../../../../supabase/functions/kira-editor/webhook.mjs";
+import { prepare, privateText } from "../../../../supabase/functions/kira-editor/webhook.mjs";
+
+test("owner's edits persist through the next revision and the Черновик button", async t => {
+  const brief = "Я получила немецкую визу на один въезд.";
+  const url = "https://example.org/trip";
+  const saved = composePost({...draft, text: "20 ноября я получила визу. Вот [мой маршрут](" + url + ")."}, brief + " " + url);
+  const versions = [{kind: "draft", body: saved, instruction: brief}];
+  const tx = async (sql, ...params) => {
+    const query = sql.join("?");
+    if (query.includes("select id from posting.drafts")) return [{id: 1}];
+    if (query.includes("select body from posting.versions")) return [versions.at(-1)];
+    if (query.includes("select instruction, kind, body")) return versions;
+    if (query.includes("posting.editorial_documents")) return db();
+    if (query.includes("insert into posting.versions")) {
+      versions.push({instruction: params[1], kind: params[2], body: params[3]});
+      return [];
+    }
+    assert.fail(query);
+  };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({choices: [{message: {content: JSON.stringify({kind: "edit",
+      changes: [{before: "Вот [мой маршрут]", after: "А вот [мой маршрут]"}]})}}]});
+  });
+  const send = instruction => prepare(tx, 1, instruction, "test");
+  const first = await send("мне не нравятся длинные тире и хэштег");
+  assert.equal(first, saved.replace("#статистика\n", "").replaceAll(" — ", " – "));
+  assert.equal(await send("можешь убрать хэштег"), first);
+  const link = first.match(/\[число въездов в визе\]\(([^)]+)\)/u);
+  const unlinked = await send("убери ссылку из текста " + link[1]);
+  assert.equal(unlinked, first.replace(link[0], "число въездов в визе"));
+  assert.equal(calls, 0);
+  const revised = await send("Добавь «А» перед «вот мой маршрут»");
+  assert.equal(revised, unlinked.replace("Вот [мой маршрут]", "А вот [мой маршрут]"));
+  assert.equal(calls, 1);
+  const reopened = telegramMessage(await send("Черновик"));
+  assert.deepEqual(reopened, telegramMessage(revised));
+  assert.deepEqual(reopened.entities.filter(e => e.type === "text_link").map(e => e.url),
+    [url, "https://t.me/bi_bikado", "https://t.me/Europe_Unl0cked"]);
+});
 
 const draft = {rubric: "статистика", title: "Виза для поездки к мужу 🇩🇪", text: "20 ноября я получила визу."};
 const archive = readFileSync(new URL("../../../editorial/KIRA_POST_AUDIT.md", import.meta.url), "utf8");

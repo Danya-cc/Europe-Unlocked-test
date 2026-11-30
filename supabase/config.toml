@@ -1,3 +1,7 @@
 [functions.kira-editor]
 # Telegram authenticates using X-Telegram-Bot-Api-Secret-Token.
 verify_jwt = false
+
+[functions.dates-bot]
+# Setup is authorized by a short-lived, single-use database grant.
+verify_jwt = false

@@ -1,4 +1,4 @@
-import { composePost, editableCopy, needsEntryNote } from "./post.mjs";
+import { composePost, editableCopy, formattingEdit, needsEntryNote, validateRevision } from "./post.mjs";
 
 const styleName = "KIRA_STYLE_GUIDE.md";
 const auditName = "KIRA_POST_AUDIT.md";
@@ -55,6 +55,11 @@ export function selectExamples(audit, topic) {
 }
 
 export async function generateDraft(db, history, request, key) {
+  const previous = history.findLast(row => row.kind === "draft")?.body;
+  if (previous) {
+    const edited = formattingEdit(previous, request);
+    if (edited !== null) return {kind: "draft", text: edited};
+  }
   const rows = await db`select filename, body from posting.editorial_documents`;
   const documents = Object.fromEntries(rows.map(row => [row.filename, row.body]));
   if (!documents[styleName] || !documents[auditName]) throw new Error("EDITORIAL_DOCUMENTS_MISSING");
@@ -76,6 +81,30 @@ export async function generateDraft(db, history, request, key) {
     return true;
   }).join("\n\n");
   const guide = fullGuide.replace(factSection, terms);
+  if (previous) {
+    const messages = [
+      {role: "system", content: [
+        "Ты редактируешь сохранённый пост Киры в личке с владельцем. Последняя команда важнее образцов оформления. Верни JSON {kind:'edit',changes:[{before:'точная уникальная подстрока',after:'замена'}]}. Каждую замену считай относительно исходной версии. Сохрани всё остальное побуквенно. Можно удалить фрагмент пустой заменой. При большой переработке замени соответствующие абзацы. Обычная правка не требует писать весь пост заново.",
+        "Редактируй и рубрику, и пояснения, и подпись, если этого просят. При снятии гиперссылки оставь видимые слова. Просьба удалить ссылку из текста не затрагивает контакты в подписи. Учитывай все части команды. Не возвращай удалённое в следующих версиях. Не добавляй вымышленные факты. Для нового визового правила нужен официальный источник и дата. Для уточнений, вопросов и неоднозначного выбора верни {kind:'question',text:'короткий ответ'}.",
+        guide, ...samples,
+      ].join("\n\n")},
+      {role: "user", content: JSON.stringify({история: history.map(h => ({просьба: h.instruction,
+        уточнение: h.kind === "question" ? h.body : undefined})), текущий_пост: previous, правка: request})},
+    ];
+    const signal = AbortSignal.timeout(55000);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const answer = await modelAnswer(messages, key, signal);
+      if (answer?.kind === "question" && typeof answer.text === "string" && answer.text.trim() && answer.text.length <= 4096)
+        return {kind: "question", text: answer.text.trim()};
+      try {
+        const revised = applyEdits(previous, answer);
+        return {kind: "draft", text: validateRevision(revised, previous + "\n" + brief + "\n" + terms)};
+      } catch (error) {
+        if (attempt) throw error;
+        messages.push({role: "user", content: "Проверь замены. before должен встречаться в текущем посте ровно один раз. Замены не пересекаются. Используй только известные адреса. Если правка уже выполнена или непонятна, ответь kind=question."});
+      }
+    }
+  }
   const caseInstruction = needsEntryNote(brief)
     ? "Для этого короткого личного кейса текст модели — ТОЛЬКО рассказ от первого лица на данных владельца. Два или три абзаца: новость, результат, что и от кого автор слышала раньше. Назови цель поездки один раз. Заверши живой личной деталью. Приложение само добавит после рассказа проверенное пояснение про 01/MULT со ссылкой. Не пиши сам никакого визового объяснения, общей рекомендации, правил о родственниках и вступления к этой вставке. При правках предыдущую готовую справку в text также не копируй."
     : "";
@@ -125,7 +154,26 @@ export async function generateDraft(db, history, request, key) {
   }
 }
 
-async function requestDraft(messages, key, source, brief, signal) {
+function applyEdits(original, answer) {
+  if (answer?.kind !== "edit" || !Array.isArray(answer.changes) || !answer.changes.length) throw new Error("DEEPSEEK_FORMAT");
+  const edits = answer.changes.map(({before, after}) => {
+    if (typeof before !== "string" || !before || typeof after !== "string") throw new Error("DEEPSEEK_FORMAT");
+    const start = original.indexOf(before);
+    if (start < 0 || original.indexOf(before, start + 1) >= 0) throw new Error("DEEPSEEK_FORMAT");
+    return {start, end: start + before.length, after};
+  }).sort((a, b) => b.start - a.start);
+  let text = original;
+  let boundary = original.length;
+  for (const edit of edits) {
+    if (edit.end > boundary) throw new Error("DEEPSEEK_FORMAT");
+    text = text.slice(0, edit.start) + edit.after + text.slice(edit.end);
+    boundary = edit.start;
+  }
+  if (text === original) throw new Error("DEEPSEEK_FORMAT");
+  return text.trim();
+}
+
+async function modelAnswer(messages, key, signal) {
   const response = await fetch("https://api.deepseek.com/chat/completions", {
     method: "POST", signal,
     headers: {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
@@ -137,6 +185,11 @@ async function requestDraft(messages, key, source, brief, signal) {
   let answer;
   try { answer = JSON.parse(result.choices[0].message.content); }
   catch { throw new Error("DEEPSEEK_FORMAT"); }
+  return answer;
+}
+
+async function requestDraft(messages, key, source, brief, signal) {
+  const answer = await modelAnswer(messages, key, signal);
   const text = typeof answer?.text === "string" ? answer.text.trim() : "";
   if (!["draft", "question"].includes(answer?.kind) || !text || text.length > 4096) {
     throw new Error("DEEPSEEK_FORMAT");

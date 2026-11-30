@@ -25,6 +25,54 @@ function urlsIn(source) {
   return Array.from(source.matchAll(bareUrl), m => m[0].replace(/[.,;:!?»”]+$/u, ""));
 }
 
+// Handle unambiguous formatting requests directly on the saved Telegram copy.
+// A compound or ambiguous instruction goes to the revision editor in full.
+export function formattingEdit(saved, request) {
+  const command = request.trim().replace(/[.!?]+$/u, "");
+  if (/^(?:мне не нравятся|убери|убрать) длинные тире и х[еэ]штег[и]?$/iu.test(command)) {
+    const withoutTag = formattingEdit(saved, "убери хэштег");
+    // En dash keeps the sentence grammatical and doesn't change the linked words.
+    return withoutTag?.replaceAll(" — ", " – ") ?? null;
+  }
+  const remove = /^(?:пожалуйста[, ]+)?(?:можешь\s+)?(?:убери|убрать|удали|удалить|сними|снять)\s+/iu;
+  if (!remove.test(command)) return null;
+  const target = command.replace(remove, "").trim();
+  const both = target.match(/^(?:х[еэ]штег|тег) и (ссылку(?: .+)?)$/iu);
+  if (both) {
+    const withoutTag = formattingEdit(saved, "убери хэштег");
+    return withoutTag === null ? null : formattingEdit(withoutTag, "убери " + both[1]);
+  }
+  const tag = target.match(/^(?:этот |все )?(?:х[еэ]штег[и]?|тег[и]?)(?:\s+(#[\p{L}\p{N}_]+))?(?: в начале(?: текста| поста)?)?$/iu);
+  const hasFooter = saved.endsWith("\n\n" + footer);
+  const body = hasFooter ? saved.slice(0, -footer.length - 2) : saved;
+  const finish = copy => copy.trim() + (hasFooter ? "\n\n" + footer : "");
+  if (tag) {
+    const headingEnd = body.indexOf("\n\n");
+    if (headingEnd < 0) return null;
+    const heading = body.slice(0, headingEnd).replace(/(?:^|\s)#[\p{L}\p{N}_]+/gu,
+      match => !tag[1] || match.trim().toLowerCase() === tag[1].toLowerCase() ? "" : match);
+    return finish(heading.trim() + body.slice(headingEnd));
+  }
+  const link = target.match(/^(?:эту )?ссылку(?: из текста| в тексте)?(?:\s+(https?:\/\/\S+)|\s+со слов\s+[«"]?([^«»"\n]+?)[»"]?)?$/iu);
+  if (!link) return null;
+  const matches = [...body.matchAll(inlineMarkup)].filter(m => m[2]);
+  const wanted = link[1] || link[2];
+  if (!wanted && (matches.length !== 1 || urlsIn(body).length !== 1)) return null;
+  const selected = matches.filter(m => !wanted || m[2] === wanted || m[1].toLowerCase() === wanted.toLowerCase());
+  if (!selected.length) return null;
+  const offsets = new Set(selected.map(m => m.index));
+  return finish(body.replace(inlineMarkup, (whole, label, _url, _bold, at) => offsets.has(at) ? label : whole));
+}
+
+export function validateRevision(text, source) {
+  const allowed = new Set(urlsIn(source));
+  if (urlsIn(text).some(url => !allowed.has(url))) throw new Error("EDITORIAL_LINK");
+  const names = new Set((source.match(mention) ?? []).map(name => name.toLowerCase()));
+  if ((text.match(mention) ?? []).some(name => !names.has(name.toLowerCase()))) throw new Error("EDITORIAL_LINK");
+  if (!text.trim() || telegramMessage(text).text.length > 4096) throw new Error("DEEPSEEK_FORMAT");
+  return text;
+}
+
 export function needsEntryNote(brief) {
   if (postRubric(brief) !== "статистика" || !/один въезд|однократн|одну поездку/iu.test(brief)) return false;
   return !/мультивиз|многократн|услови[яй] выдачи|поручительств|verpflichtungserkl|только (?:личн\p{L}* )?истори|(?:убери|убрать|без|перепиши|сократи|измени|не надо|не добавляй) (?:\p{L}+ ){0,2}(?:поясн|справк|разбор|правил|совет|абзац про въезд)/iu.test(brief);

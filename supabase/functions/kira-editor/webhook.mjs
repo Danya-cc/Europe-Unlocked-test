@@ -1,6 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { generateDraft } from "./editor.mjs";
-import { telegramMessage } from "./post.mjs";
+import { channel, telegramMessage } from "./post.mjs";
+import { offerButtons, publicationChoice } from "./publication.mjs";
+import { recognize, voiceInput } from "./voice.mjs";
 
 const buttons = new Map([
   ["Новый пост", "/new"],
@@ -52,12 +54,24 @@ async function activate(req, db, config) {
   const old = await telegram(config.token, "getWebhookInfo");
   if (old.url && old.url !== config.url) return json({reason:"DIFFERENT_WEBHOOK"}, 409);
   await telegram(config.token, "setWebhook", {
-    url: config.url, secret_token: webhookSecret(config.token), allowed_updates: ["message"],
+    url: config.url, secret_token: webhookSecret(config.token), allowed_updates: ["message","callback_query"],
     max_connections: 1, drop_pending_updates: false,
   });
   const hook = await telegram(config.token, "getWebhookInfo");
   const status = {username: me.username, webhook: hook.url === config.url,
     allowed_updates: hook.allowed_updates, pending_updates: hook.pending_update_count};
+  const target = await telegram(config.token, "getChat", {chat_id: channel});
+  if (target.type !== "channel" || target.username?.toLowerCase() !== channel.slice(1).toLowerCase())
+    return json({reason:"WRONG_CHANNEL"}, 409);
+  const member = await telegram(config.token, "getChatMember", {chat_id: target.id, user_id: me.id});
+  status.can_publish = member.status === "creator" || (member.status === "administrator" && member.can_post_messages === true);
+  await db`update posting.telegram_editor set publication_channel=${status.can_publish ? target.id : null} where singleton`;
+  if (req.headers.get("Content-Type")?.startsWith("audio/")) {
+    const blob = await req.blob();
+    if (blob.size > 8388608) return json(status, 413);
+    try { return json({...status, transcript: await recognize(blob, config.deepseek)}); }
+    catch (e) { return json({...status, voice_test: /^ASR_\d+$/.test(e.message) ? e.message : "FAILED"}); }
+  }
   try {
     const preview = await generateDraft(db, [], sample, config.deepseek);
     return json({...status, model_test: preview.kind, sample_length: preview.text.length});
@@ -78,14 +92,14 @@ export function privateText(update) {
     const end = offset + length;
     text = text.slice(0, offset) + "[" + text.slice(offset, end) + "](" + url + ")" + text.slice(end);
   }
-  return {id: update.update_id, sender: m.from.id, text: text.trim()};
+  return {id: update.update_id, sender: m.from.id, text: text.trim(), ...(m.voice ? {voice: m.voice} : {})};
 }
 
-async function prepare(tx, owner, text, key) {
+export async function prepare(tx, owner, text, key) {
   const command = buttons.get(text) ?? text.split(/\s/, 1)[0].split("@", 1)[0];
-  if (command === "/start") return intro;
-  if (command === "/help") return help;
-  if (!text) return "Пока я принимаю текст. Пришли тему или заметки сообщением.";
+  if (command === "/start") return intro + "\n\nТему или правку можно надиктовать голосовым до двух минут.";
+  if (command === "/help") return help + "\n\nМожно прислать голосовое до двух минут. Под готовым постом выбери «Опубликовать» или «Отмена».";
+  if (!text) return "Пришли тему текстом или голосовым сообщением.";
   if (command === "/new") {
     await tx`update posting.drafts set status='archived' where owner_id=${owner} and channel_id is null and status='editing'`;
     return "Начинаем новый пост. Пришли тему или заметки.";
@@ -103,6 +117,8 @@ async function prepare(tx, owner, text, key) {
   if (command.startsWith("/")) return intro;
   const history = active ? await tx`select instruction, kind, body from (
     (select id, instruction, kind, body from posting.versions where draft_id=${active.id} order by id limit 1)
+    union
+    (select id, instruction, kind, body from posting.versions where draft_id=${active.id} and kind='draft' order by id desc limit 1)
     union
     (select id, instruction, kind, body from posting.versions where draft_id=${active.id} order by id desc limit 5)
     ) v order by id` : [];
@@ -127,21 +143,32 @@ async function privateReply(db, config, msg) {
   const claim = await db.begin(async tx => {
     const [lock] = await tx`select pg_try_advisory_xact_lock(${msg.sender}::bigint) as acquired`;
     if (!lock.acquired) throw new Error("BUSY");
-    const [prior] = await tx`select body,sending_at from posting.telegram_replies where update_id=${msg.id}`;
+    const [prior] = await tx`select body,sending_at,version_id from posting.telegram_replies where update_id=${msg.id}`;
     if (prior?.sending_at) return null;
     if (prior) {
       await tx`update posting.telegram_replies set sending_at=now() where update_id=${msg.id}`;
-      return prior.body;
+      return prior;
     }
-    const body = await prepare(tx, msg.sender, msg.text, config.deepseek);
-    await tx`insert into posting.telegram_replies (update_id,body,sending_at) values (${msg.id},${body},now())`;
-    return body;
+    const input = msg.voice ? await voiceInput(msg.voice, config, telegram) : {text: msg.text};
+    const body = input.error ?? await prepare(tx, msg.sender, input.text, config.deepseek);
+    const [version] = await tx`select v.id from posting.versions v join posting.drafts d on d.id=v.draft_id
+      where d.status='editing' and d.channel_id is null and d.owner_id=${msg.sender} and v.kind='draft'
+      order by v.id desc limit 1`;
+    const [reply] = await tx`insert into posting.telegram_replies (update_id,body,sending_at,version_id)
+      values (${msg.id},${body},now(),(select id from posting.versions where id=${version?.id ?? null} and body=${body}))
+      returning body,version_id`;
+    return reply;
   });
   if (!claim) return;
-  // The only sendMessage destination is the verified private chat of the editor.
   try {
-    await telegram(config.token, "sendMessage", {chat_id: msg.sender, ...telegramMessage(claim),
-      link_preview_options: {is_disabled: true}, reply_markup: replyKeyboard});
+    const preview = telegramMessage(claim.body);
+    const label = "\n\nКанал для публикации: " + channel;
+    const fits = preview.text.length + label.length <= 4096;
+    if (claim.version_id && fits) preview.text += label;
+    const sent = await telegram(config.token, "sendMessage", {chat_id: msg.sender, ...preview,
+      link_preview_options: {is_disabled: true}, reply_markup: claim.version_id && fits ? offerButtons(msg.id) : replyKeyboard});
+    if (claim.version_id && !fits) await telegram(config.token, "sendMessage", {chat_id: msg.sender,
+      text: label.trim(), reply_parameters: {message_id: sent.message_id}, reply_markup: offerButtons(msg.id)});
   } catch (error) {
     if (safeReason(error) === "TELEGRAM_429") {
       await db`update posting.telegram_replies set sending_at=null where update_id=${msg.id}`;
@@ -165,7 +192,12 @@ export async function handle(req, db, config) {
         !timingSafeEqual(new TextEncoder().encode(header), new TextEncoder().encode(expected))) {
       return json({ok: false}, 403);
     }
-    const msg = privateText(await req.json());
+    const update = await req.json();
+    if (update.callback_query) {
+      await publicationChoice(db, config, update.callback_query, telegram);
+      return json({ok: true});
+    }
+    const msg = privateText(update);
     if (msg) await privateReply(db, config, msg);
     return json({ok: true});
   } catch (error) {
