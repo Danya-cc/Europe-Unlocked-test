@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { PDFDocument } from "pdf-lib";
 import { createBookingService } from "../service.mjs";
 
 const owner = "test-owner";
@@ -14,7 +15,9 @@ const criteria = {
   mode: "auto", email: "test@example.invalid", applicants
 };
 const slot = { city: "moscow", date: "2026-12-02", time: "10:00", places: 2, category: "tourism-standard" };
-const pdf = Buffer.from("%PDF-1.7\nlocal fixture\n%%EOF\n");
+const fixture = await PDFDocument.create();
+fixture.addPage().drawText("Synthetic appointment for local testing");
+const pdf = Buffer.from(await fixture.save());
 const reference = "TEST-REFERENCE";
 const complete = { status: "confirmed", slot, bytes: pdf, reference, passports: ["TEST002", "TEST001"] };
 
@@ -269,5 +272,105 @@ test("an appointment start one second in the past cannot be automatically booked
   await service.tick(owner);
   assert.equal(attempts, 0);
   assert.equal((await service.get(owner, r.id)).status, "searching");
+});
+
+
+test("a verified existing booking can deliver its original document after the appointment started", async () => {
+  let attempts = 0;
+  const deliveries = [];
+  const { service, feed, clock } = harness({
+    provider: { async book() { attempts++; throw new Error("temporary outage"); } },
+    deliver: async (user, bytes) => deliveries.push([user, Buffer.from(bytes)])
+  });
+  const r = await service.create(owner, criteria, "late-confirmation");
+  feed([snapshot("moscow", [slot])]);
+  await service.tick(owner);
+  const pending = await service.get(owner, r.id);
+  assert.equal(pending.status, "uncertain");
+  clock("2026-12-02T07:00:01.000Z");
+  const input = { slot, bytes: pdf, reference, attested: true };
+  await assert.rejects(() => service.confirm(owner, r.id, pending.revision,
+    { ...input, slot: { ...slot, date: "2026-12-03" } }), { status: 400 });
+  const delivered = await service.confirm(owner, r.id, pending.revision, input);
+  assert.equal(delivered.status, "delivered");
+  assert.deepEqual(deliveries, [[owner, pdf]]);
+  assert.equal(attempts, 1);
+});
+
+test("an unreadable feed is reported as an outage while the last successful check stays visible", async () => {
+  const { service, feed, clock } = harness();
+  const req = await service.create(owner, { ...criteria, cities: ["moscow"] }, "source-failure");
+  feed([snapshot("moscow", [])]);
+  await service.tick(owner);
+  const first = await service.get(owner, req.id);
+  assert.equal(first.checkedAt, start);
+  assert.match(first.note, /подходящих мест.*нет/i);
+  clock("2026-12-01T08:06:00Z");
+  feed([]);
+  await service.tick(owner);
+  const empty = await service.get(owner, req.id);
+  feed(new Error("private feed details"));
+  await service.tick(owner);
+  const failed = await service.get(owner, req.id);
+  assert.notEqual(failed.note, empty.note);
+  assert.match(failed.note, /источник.*недоступен/i);
+  assert.doesNotMatch(failed.note, /private|подходящих мест.*нет/i);
+  assert.equal(failed.checkedAt, first.checkedAt);
+});
+
+
+test("header and end markers alone do not make an uploaded PDF a readable appointment document", async () => {
+  const { service } = harness();
+  const req = await service.create(owner, criteria, "invalid-pdf");
+  const empty = await PDFDocument.create();
+  const invalidFiles = [Buffer.from("%PDF-1.7\nblank data\n%%EOF\n"), await empty.save({ addDefaultPage: false })];
+  for (const bytes of invalidFiles) {
+    const input = { slot, bytes, reference, attested: true };
+    await assert.rejects(() => service.confirm(owner, req.id, req.revision, input), { status: 400 });
+  }
+  const untouched = await service.get(owner, req.id);
+  assert.equal(untouched.status, "searching");
+  assert.equal(untouched.hasDocument, false);
+});
+
+
+test("expiry stops the search while allowing an existing appointment to be verified and delivered later", async () => {
+  const deliveries = [];
+  const { service, clock } = harness({ deliver: async (_, bytes) => deliveries.push(Buffer.from(bytes)) });
+  const req = await service.create(owner, criteria, "expired-booking");
+  clock("2026-12-12T12:30:00Z");
+  await service.tick(owner);
+  const expired = await service.get(owner, req.id);
+  assert.equal(expired.status, "expired");
+  const input = { slot, bytes: pdf, reference, attested: true };
+  await assert.rejects(() => service.confirm(owner, req.id, req.revision, input), { status: 409 });
+  const delivered = await service.confirm(owner, req.id, expired.revision, input);
+  assert.equal(delivered.status, "delivered");
+  assert.deepEqual(deliveries, [pdf]);
+});
+
+
+test("only a personally verified missing appointment closes an uncertain booking without trying to book again", async () => {
+  let attempts = 0;
+  const { service, feed } = harness({ provider: { async book() { attempts++; return { status: "uncertain" }; } } });
+  const initial = await service.create(owner, criteria, "absent");
+  feed([snapshot("moscow", [slot])]);
+  await service.tick(owner);
+  const waiting = await service.get(owner, initial.id);
+  assert.equal(waiting.status, "uncertain");
+  await assert.rejects(() => service.reconcileAbsent("other", initial.id, waiting.revision, { attested: true }), { status: 404 });
+  await assert.rejects(() => service.reconcileAbsent(owner, initial.id, waiting.revision, { attested: false }), { status: 400 });
+  await assert.rejects(() => service.reconcileAbsent(owner, initial.id, initial.revision, { attested: true }), { status: 409 });
+  const done = await service.reconcileAbsent(owner, initial.id, waiting.revision, { attested: true });
+  assert.equal(done.status, "stopped");
+  await assert.rejects(() => service.reconcileAbsent(owner, initial.id, waiting.revision, { attested: true }), { status: 409 });
+  await service.tick(owner);
+  assert.equal(attempts, 1);
+
+  const delivery = harness({ deliver() { throw new Error("unknown delivery"); } }).service;
+  const draft = await delivery.create(owner, criteria, "delivery");
+  const unclear = await delivery.confirm(owner, draft.id, draft.revision, { slot, bytes: pdf, reference, attested: true });
+  await assert.rejects(() => delivery.reconcileAbsent(owner, draft.id, unclear.revision, { attested: true }), { status: 409 });
+  assert.equal((await delivery.get(owner, draft.id)).hasDocument, true);
 });
 

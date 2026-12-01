@@ -1,3 +1,5 @@
+import { PDFDocument } from "pdf-lib";
+
 export const VFS_LOGIN = "https://visa.vfsglobal.com/rus/ru/fra/dashboard";
 
 const zones = new Map([["moscow", "Europe/Moscow"], ["spb", "Europe/Moscow"], ["ekb", "Asia/Yekaterinburg"]]);
@@ -78,13 +80,17 @@ function publicMethod(method) {
   };
 }
 
-function matches(criteria, slot, current) {
+function matchesCriteria(criteria, slot) {
   if (!slot || !criteria.cities.includes(slot.city) || slot.category !== category ||
       !validDate(slot.date) || !validTime(slot.time) || !Number.isSafeInteger(slot.places) ||
       slot.places < criteria.applicants.length || slot.date < criteria.dateFrom || slot.date > criteria.dateTo ||
       slot.time < criteria.timeFrom || slot.time > criteria.timeTo || criteria.excludedDates.includes(slot.date)) return false;
   const weekday = new Date(slot.date + "T00:00:00Z").getUTCDay() || 7;
-  return criteria.weekdays.includes(weekday) && slot.date + " " + slot.time >= earliestStart(current, slot.city);
+  return criteria.weekdays.includes(weekday);
+}
+
+function availableForBooking(criteria, slot, current) {
+  return matchesCriteria(criteria, slot) && slot.date + " " + slot.time >= earliestStart(current, slot.city);
 }
 
 function freshSnapshots(feed, criteria, current) {
@@ -99,9 +105,9 @@ function cleanSlot({ city, date, time, places }) {
   return { city, date, time, places, category };
 }
 
-function checkDocument(record, input, current) {
+async function checkDocument(record, input) {
   const { slot, reference, bytes } = input ?? {};
-  requireValue(matches(record.criteria, slot, current), "Запись в документе должна соответствовать всем условиям заявки.");
+  requireValue(matchesCriteria(record.criteria, slot), "Запись в документе должна соответствовать всем условиям заявки.");
   if (record.slot) {
     requireValue(["city", "date", "time"].every(k => record.slot[k] === slot[k]), "Центр, дата и время должны совпадать с выбранным окном.");
   }
@@ -111,6 +117,16 @@ function checkDocument(record, input, current) {
   const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   requireValue(/^%PDF-\d\.\d/.test(file.subarray(0, 12).toString("latin1")) &&
     /%%EOF\s*$/.test(file.subarray(-1024).toString("latin1")), "Файл должен быть полным документом PDF.");
+  let readable = false;
+  try {
+    const document = await PDFDocument.load(file, { updateMetadata: false, throwOnInvalidObject: true });
+    const pages = document.getPages();
+    readable = pages.length > 0 && pages.every(page => {
+      const { width, height } = page.getSize();
+      return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0;
+    });
+  } catch { /* В карточку не попадают внутренние сведения файла и парсера. */ }
+  requireValue(readable, "Не удалось прочитать страницы PDF. Приложите полный оригинал подтверждения без пароля.");
   return { slot: cleanSlot(slot), reference: reference.trim(), bytes: file };
 }
 function requireState(record, revision, states) {
@@ -155,19 +171,33 @@ export function createBookingService({ store, provider, deliver, now = () => new
 
   async function confirm(owner, id, revision, input) {
     const record = await store.get(owner, id);
-    requireState(record, revision, ["searching", "needs_action", "uncertain"]);
+    requireState(record, revision, ["searching", "needs_action", "uncertain", "expired"]);
     if (record.hasDocument) throw new BookingError(409, "Документ подтверждения уже сохранён.");
     requireValue(input?.attested === true, "Сверьте реквизиты записи и паспорт каждого участника с оригиналом подтверждения.");
-    const document = checkDocument(record, input, currentTime());
-    const locked = record.status === "searching" ? await store.claim(owner, id, revision, document.slot) : record;
+    const document = await checkDocument(record, input);
+    let locked = record;
+    if (record.status === "searching") locked = await store.claim(owner, id, revision, document.slot);
+    if (record.status === "expired") {
+      locked = await store.transition(owner, id, revision, "expired", "attempting", { slot: document.slot, note: "" });
+    }
     return saveAndDeliver(owner, locked, document);
+  }
+
+  async function reconcileAbsent(owner, id, revision, input) {
+    const record = await store.get(owner, id);
+    requireState(record, revision, ["uncertain"]);
+    if (record.hasDocument) throw new BookingError(409, "Запись уже подтверждена. Проверьте доставку документа.");
+    requireValue(input?.attested === true, "Подтвердите, что лично проверили отсутствие записи в официальном кабинете.");
+    return store.transition(owner, id, revision, "uncertain", "stopped", {
+      note: "Отсутствие записи проверено в официальном кабинете. Поиск остановлен."
+    });
   }
 
   async function book(owner, record, slot, checkedAt) {
     const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt);
     const current = currentTime();
     const age = current - Date.parse(checkedAt);
-    if (age < 0 || age > feedLifetime || !matches(record.criteria, slot, current)) {
+    if (age < 0 || age > feedLifetime || !availableForBooking(record.criteria, slot, current)) {
       return store.transition(owner, record.id, locked.revision, "attempting", "searching", {
         slot: null, checkedAt, note: "Данные окна устарели. Ожидаем следующую проверку."
       });
@@ -189,7 +219,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
     if (expected.length !== actual.length || expected.some((p, i) => p !== actual[i])) return unknown();
     let document;
     try {
-      document = checkDocument(locked, result, current);
+      document = await checkDocument(locked, result);
     } catch (error) {
       if (!(error instanceof BookingError)) throw error;
       return unknown();
@@ -205,9 +235,9 @@ export function createBookingService({ store, provider, deliver, now = () => new
       return store.transition(owner, id, revision, "searching", "expired", { note: "Период поиска завершён." });
     }
 
-    const snapshots = freshSnapshots(feed, criteria, current);
+    const snapshots = freshSnapshots(feed ?? [], criteria, current);
     const candidates = snapshots.flatMap(s => s.slots
-      .filter(slot => slot?.city === s.city && matches(criteria, slot, current))
+      .filter(slot => slot?.city === s.city && availableForBooking(criteria, slot, current))
       .map(slot => ({ slot: cleanSlot(slot), checkedAt: s.checkedAt })));
     candidates.sort((a, b) => a.slot.date.localeCompare(b.slot.date) || a.slot.time.localeCompare(b.slot.time) ||
       criteria.cities.indexOf(a.slot.city) - criteria.cities.indexOf(b.slot.city));
@@ -221,7 +251,8 @@ export function createBookingService({ store, provider, deliver, now = () => new
 
     const complete = new Set(snapshots.filter(s => s.complete !== false).map(s => s.city));
     let note = "По проверенным городам подходящих мест пока нет.";
-    if (!snapshots.length) note = "Нет свежих проверенных данных по выбранным городам.";
+    if (feed === null) note = "Источник сейчас недоступен. Нет свежих проверенных данных по выбранным городам.";
+    else if (!snapshots.length) note = "Нет свежих проверенных данных по выбранным городам.";
     else if (!criteria.cities.every(city => complete.has(city))) note = "Проверены не все условия или города. Полных свежих данных пока нет.";
     const millis = Math.max(Date.parse(record.checkedAt) || 0, ...snapshots.map(s => Date.parse(s.checkedAt)));
     const checkedAt = millis ? new Date(millis).toISOString() : record.checkedAt;
@@ -233,12 +264,12 @@ export function createBookingService({ store, provider, deliver, now = () => new
 
   async function tick(owner) {
     const records = await store.list(owner);
-    let feed = [];
+    let feed = null;
     if (records.some(r => r.status === "searching")) {
       try {
         const result = await store.readFeed();
         if (Array.isArray(result)) feed = result;
-      } catch { /* Недоступный источник не подтверждает отсутствие мест. */ }
+      } catch { /* null сохраняет различие между сбоем и успешным пустым ответом. */ }
     }
     let firstError;
     for (const record of records) {
@@ -268,7 +299,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
     get: (owner, id) => store.get(owner, id),
     list: owner => store.list(owner),
     stop: (owner, id, revision) => store.stop(owner, id, revision),
-    tick, confirm, send
+    tick, confirm, send, reconcileAbsent
   };
   return Object.fromEntries(Object.entries(methods).map(([name, method]) => [name, publicMethod(method)]));
 }
