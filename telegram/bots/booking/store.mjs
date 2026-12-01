@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:
 
 const columns = "id, owner_id, revision, status, private_data, document is not null as has_document, checked_at, created_at, updated_at";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const legacyOperatorAction = "Оператор запросил личное действие. Откройте официальный кабинет и проверьте состояние записи.";
 
 function error(status, message) {
   return Object.assign(new Error(message), { status });
@@ -43,8 +44,10 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
   }
   function record(row) {
     const data = JSON.parse(open(row.private_data, row.owner_id, row.id, "application").toString("utf8"));
+    // Older records used needs_action for both an offer and this exact operator response.
+    const status = row.status === "needs_action" && data.note === legacyOperatorAction ? "uncertain" : row.status;
     return {
-      id: row.id, revision: row.revision, status: row.status, ...data, hasDocument: row.has_document,
+      id: row.id, revision: row.revision, status, ...data, hasDocument: row.has_document,
       checkedAt: row.checked_at?.toISOString() ?? null, createdAt: row.created_at.toISOString(),
       updatedAt: row.updated_at.toISOString()
     };
@@ -81,23 +84,27 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
   }
 
   // The row lock covers the revision check, decryption, and the update, across processes.
-  async function mutate(owner, id, revision, from, to, change) {
+  async function mutate(owner, id, revision, from, to, change, previousCheck) {
     checkId(id);
     const expected = Array.isArray(from) ? from : [from];
     return sql.begin(async tx => {
       const [raw] = await tx`select ${tx.unsafe(columns)} from booking_private.applications
         where owner_id = ${String(owner)} and id = ${id} for update`;
       const current = record(requireRow(raw));
-      if (current.revision !== revision || !expected.includes(current.status)) {
+      const supersededCheck = previousCheck && (current.checkedAt !== previousCheck.checkedAt || current.note !== previousCheck.note);
+      if (current.revision !== revision || !expected.includes(current.status) || supersededCheck) {
         throw error(409, "Заявка уже изменилась. Обновите карточку.");
       }
-      const updates = change(current);
+      const updates = await change(current, tx);
+      // Polling can refresh the time and explanation while the owner is completing a form.
+      const metadataOnly = current.status === to && ["searching", "needs_action"].includes(to)
+        && Object.keys(updates).every(field => field === "checkedAt" || field === "note");
       const { criteria, slot, reference, note, checkedAt } = { ...current, ...updates };
       const encrypted = privateBytes({ criteria, slot, reference, note }, owner, raw.id);
       const documentUpdate = updates.bytes ? tx`, document = ${seal(updates.bytes, owner, raw.id, "document")}` : tx``;
       const [next] = await tx`update booking_private.applications
         set private_data = ${encrypted}, checked_at = ${checkedAt}, status = ${to},
-            revision = revision + 1, updated_at = clock_timestamp() ${documentUpdate}
+            revision = revision + ${metadataOnly ? 0 : 1}, updated_at = clock_timestamp() ${documentUpdate}
         where owner_id = ${String(owner)} and id = ${id} returning ${tx.unsafe(columns)}`;
       return record(next);
     });
@@ -121,14 +128,31 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
     });
   }
 
-  function claim(owner, id, revision, slot, checkedAt) {
-    return mutate(owner, id, revision, "searching", "attempting", current => {
+  function claim(owner, id, revision, slot, checkedAt, previousCheck) {
+    return mutate(owner, id, revision, "searching", "attempting", async (current, tx) => {
       editable(current);
+      if (checkedAt != null) {
+        const size = current.criteria.applicants.length;
+        if (!Number.isSafeInteger(slot.places) || size < 1 || size > slot.places) {
+          throw error(400, "В окне недостаточно подтверждённых мест для группы.");
+        }
+        const reserved = await tx`insert into booking_private.slot_usage as usage
+          (city, category, appointment_date, appointment_time, checked_at, capacity, used_places)
+          values (${slot.city}, ${slot.category}, ${slot.date}, ${slot.time}, ${checkedAt}, ${slot.places}, ${size})
+          on conflict (city, category, appointment_date, appointment_time, checked_at) do update
+          set used_places = usage.used_places + excluded.used_places
+          where usage.capacity = excluded.capacity
+            and usage.used_places + excluded.used_places <= usage.capacity
+          returning used_places`;
+        if (!reserved.length) {
+          throw Object.assign(error(409, "Места из этой проверки уже распределены."), { code: "SLOT_CAPACITY" });
+        }
+      }
       return { slot, note: "", checkedAt: checkedAt ?? current.checkedAt };
-    });
+    }, previousCheck);
   }
 
-  async function transition(owner, id, revision, from, to, patch = {}) {
+  async function transition(owner, id, revision, from, to, patch = {}, previousCheck) {
     const allowed = ["slot", "reference", "note", "checkedAt"];
     if (!patch || Object.keys(patch).some(field => !allowed.includes(field))) {
       throw error(400, "Некорректные поля перехода.");
@@ -144,7 +168,7 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
         throw error(409, "Данные подтверждения уже сохранены.");
       }
       return patch;
-    });
+    }, previousCheck);
   }
 
   async function saveDocument(owner, id, revision, { slot, reference, bytes }) {

@@ -22,6 +22,19 @@ create index applications_owner_created on booking_private.applications (owner_i
 alter table booking_private.applications enable row level security;
 revoke all on booking_private.applications from public, anon, authenticated;
 
+create table booking_private.slot_usage (
+  city text not null,
+  category text not null,
+  appointment_date date not null,
+  appointment_time time not null,
+  checked_at timestamptz not null,
+  capacity bigint not null check (capacity > 0),
+  used_places bigint not null check (used_places > 0 and used_places <= capacity),
+  primary key (city, category, appointment_date, appointment_time, checked_at)
+);
+alter table booking_private.slot_usage enable row level security;
+revoke all on booking_private.slot_usage from public, anon, authenticated;
+
 create table booking_private.consumed_launches (
   digest bytea primary key check (octet_length(digest) = 32),
   expires_at timestamptz not null

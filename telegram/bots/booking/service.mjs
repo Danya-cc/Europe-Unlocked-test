@@ -105,6 +105,12 @@ function cleanSlot({ city, date, time, places }) {
   return { city, date, time, places, category };
 }
 
+const polling = record => record.status === "searching" || record.status === "needs_action";
+
+function sameSlot(left, right) {
+  return left && right && ["city", "date", "time", "places", "category"].every(field => left[field] === right[field]);
+}
+
 async function checkDocument(record, input) {
   const { slot, reference, bytes } = input ?? {};
   requireValue(matchesCriteria(record.criteria, slot), "Запись в документе должна соответствовать всем условиям заявки.");
@@ -194,7 +200,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
   }
 
   async function book(owner, record, slot, checkedAt) {
-    const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt);
+    const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt, record);
     const current = currentTime();
     const age = current - Date.parse(checkedAt);
     if (age < 0 || age > feedLifetime || !availableForBooking(record.criteria, slot, current)) {
@@ -211,7 +217,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
       return unknown();
     }
     if (result?.status === "needs_action") {
-      return next("needs_action", "Оператор запросил личное действие. Откройте официальный кабинет и проверьте состояние записи.");
+      return next("uncertain", "Оператор запросил личное действие. Проверьте запись в официальном кабинете, затем приложите подтверждение или укажите, что записи нет.");
     }
     if (result?.status !== "confirmed" || !Array.isArray(result.passports)) return unknown();
     const expected = record.criteria.applicants.map(person => passportKey(person.passport)).sort();
@@ -230,9 +236,10 @@ export function createBookingService({ store, provider, deliver, now = () => new
   async function search(owner, record, feed) {
     const current = currentTime();
     const { criteria, id, revision } = record;
+    const updateSearch = (to, patch) => store.transition(owner, id, revision, record.status, to, patch, record);
     const end = criteria.dateTo + " " + criteria.timeTo;
     if (criteria.cities.every(city => earliestStart(current, city) > end)) {
-      return store.transition(owner, id, revision, "searching", "expired", { note: "Период поиска завершён." });
+      return updateSearch("expired", { slot: null, note: "Период поиска завершён." });
     }
 
     const snapshots = freshSnapshots(feed ?? [], criteria, current);
@@ -241,23 +248,35 @@ export function createBookingService({ store, provider, deliver, now = () => new
       .map(slot => ({ slot: cleanSlot(slot), checkedAt: s.checkedAt })));
     candidates.sort((a, b) => a.slot.date.localeCompare(b.slot.date) || a.slot.time.localeCompare(b.slot.time) ||
       criteria.cities.indexOf(a.slot.city) - criteria.cities.indexOf(b.slot.city));
-    if (candidates.length) {
-      const { slot, checkedAt } = candidates[0];
-      if (criteria.mode === "auto" && typeof provider?.book === "function") return book(owner, record, slot, checkedAt);
-      return store.transition(owner, id, revision, "searching", "needs_action", {
-        slot, checkedAt, note: "Найдено подходящее окно. Откройте официальный кабинет, проверьте доступность и подтвердите запись."
+    for (const { slot, checkedAt } of candidates) {
+      if (record.status === "searching" && criteria.mode === "auto" && typeof provider?.book === "function") {
+        try {
+          return await book(owner, record, slot, checkedAt);
+        } catch (error) {
+          if (error?.code === "SLOT_CAPACITY") continue;
+          throw error;
+        }
+      }
+      const note = "Найдено подходящее окно. Откройте официальный кабинет, проверьте доступность и подтвердите запись.";
+      const changed = !sameSlot(record.slot, slot);
+      if (record.status === "needs_action" && !changed && record.checkedAt === checkedAt && record.note === note) return record;
+      return updateSearch("needs_action", {
+        ...(changed ? { slot } : {}), checkedAt, note
       });
     }
 
     const complete = new Set(snapshots.filter(s => s.complete !== false).map(s => s.city));
     let note = "По проверенным городам подходящих мест пока нет.";
-    if (feed === null) note = "Источник сейчас недоступен. Нет свежих проверенных данных по выбранным городам.";
+    if (candidates.length) note = "Доступные для группы места из этой проверки уже распределены. Ожидаем свежие данные.";
+    else if (feed === null) note = "Источник сейчас недоступен. Нет свежих проверенных данных по выбранным городам.";
     else if (!snapshots.length) note = "Нет свежих проверенных данных по выбранным городам.";
     else if (!criteria.cities.every(city => complete.has(city))) note = "Проверены не все условия или города. Полных свежих данных пока нет.";
     const millis = Math.max(Date.parse(record.checkedAt) || 0, ...snapshots.map(s => Date.parse(s.checkedAt)));
     const checkedAt = millis ? new Date(millis).toISOString() : record.checkedAt;
-    if (note !== record.note || checkedAt !== record.checkedAt) {
-      return store.transition(owner, id, revision, "searching", "searching", { note, checkedAt });
+    if (record.status !== "searching" || note !== record.note || checkedAt !== record.checkedAt) {
+      return updateSearch("searching", {
+        ...(record.slot ? { slot: null } : {}), note, checkedAt
+      });
     }
     return record;
   }
@@ -265,7 +284,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
   async function tick(owner) {
     const records = await store.list(owner);
     let feed = null;
-    if (records.some(r => r.status === "searching")) {
+    if (records.some(polling)) {
       try {
         const result = await store.readFeed();
         if (Array.isArray(result)) feed = result;
@@ -274,7 +293,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
     let firstError;
     for (const record of records) {
       try {
-        if (record.status === "searching") {
+        if (polling(record)) {
           await search(owner, record, feed);
         } else if (record.status === "confirmed" && !record.note) {
           await send(owner, record.id, record.revision);

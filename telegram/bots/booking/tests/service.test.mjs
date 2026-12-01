@@ -73,6 +73,37 @@ function snapshot(city, slots, checkedAt = start) {
   return { city, category: "tourism-standard", checkedAt, slots };
 }
 
+test("a manual offer follows fresh checks, disappears when unverified and expires at the local deadline", async () => {
+  const { service, feed, clock } = harness();
+  const draft = await service.create(owner, { ...criteria, cities: ["moscow"], mode: "review" }, "manual-offer");
+  const poll = async () => (await service.tick(owner)).find(row => row.id === draft.id);
+  feed([snapshot("moscow", [slot])]);
+  const first = await poll();
+  assert.equal(first.status, "needs_action");
+  const later = { ...slot, time: "11:30" };
+  const fresh = "2026-12-01T08:01:00.000Z";
+  clock(fresh);
+  feed([snapshot("moscow", [later], fresh)]);
+  const replaced = await poll();
+  assert.deepEqual(replaced.slot, later);
+  assert.ok(replaced.revision > first.revision);
+  feed(new Error("unavailable"));
+  const withdrawn = await poll();
+  assert.equal(withdrawn.status, "searching");
+  assert.equal(withdrawn.slot, null);
+  assert.match(withdrawn.note, /источник.*недоступен/i);
+  feed([snapshot("moscow", [later], fresh)]);
+  assert.equal((await poll()).status, "needs_action");
+  feed([snapshot("moscow", [], fresh)]);
+  assert.equal((await poll()).slot, null);
+  feed([snapshot("moscow", [later], fresh)]);
+  assert.equal((await poll()).status, "needs_action");
+  clock("2026-12-10T14:00:01.000Z");
+  const expired = await poll();
+  assert.equal(expired.status, "expired");
+  assert.equal(expired.slot, null);
+});
+
 test("private applications reject invalid conditions and applicant data before search or edit", async () => {
   const { service } = harness();
   for (const change of [
@@ -166,7 +197,7 @@ test("manual confirmation verifies the whole group and source PDF; a double clic
 
 test("only a claimed automatic request books; verify the exact official result and never retry unresolved outcomes", async () => {
   for (const [outcome, expected] of [
-    [complete, "delivered"], [{ status: "needs_action" }, "needs_action"],
+    [complete, "delivered"], [{ status: "needs_action" }, "uncertain"],
     [{ ...complete, passports: ["TEST001", "TEST001"] }, "uncertain"],
     [{ ...complete, slot: { ...slot, city: "spb" } }, "uncertain"],
     [{ ...complete, bytes: Buffer.from("error") }, "uncertain"], [new Error("sensitive external data"), "uncertain"],
@@ -193,6 +224,14 @@ test("only a claimed automatic request books; verify the exact official result a
     assert.equal(record.hasDocument, expected === "delivered");
     assert.deepEqual(deliveries, expected === "delivered" ? [[owner, pdf]] : []);
     assert.doesNotMatch(record.note, /sensitive|TEST00/);
+    if (outcome?.status === "needs_action") {
+      assert.match(record.note, /оператор запросил/i);
+      await assert.rejects(service.edit(owner, record.id, record.revision, criteria), { status: 409 });
+      await assert.rejects(service.stop(owner, record.id, record.revision), { status: 409 });
+      assert.equal((await service.reconcileAbsent(owner, record.id, record.revision, { attested: true })).status, "stopped");
+      await service.tick(owner);
+      assert.equal(attempts, 1);
+    }
   }
   for (const [mode, provider] of [["review", { book: assert.fail }], ["auto", undefined]]) {
     const { service, feed } = harness({ provider });
