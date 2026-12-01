@@ -8,3 +8,6 @@
 /supabase/.branches/
 /Телеграмм/
 /VISA_AGENCY_PROJECT_CONTEXT.md
+.autopilot/serve.*
+
+node_modules/
