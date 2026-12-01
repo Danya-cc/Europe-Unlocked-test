@@ -165,6 +165,22 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
     return row.document ? open(row.document, owner, row.id, "document") : null;
   }
 
+  async function consumeLaunch(digest, expiresAt) {
+    if (typeof digest !== "string" || !/^[a-f0-9]{64}$/i.test(digest)) return false;
+    if (typeof expiresAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(expiresAt)) return false;
+    const deadline = new Date(expiresAt);
+    if (!Number.isFinite(deadline.getTime()) || deadline.toISOString().slice(0, 19) !== expiresAt.slice(0, 19)) return false;
+
+    return sql.begin(async tx => {
+      await tx`delete from booking_private.consumed_launches where expires_at <= statement_timestamp()`;
+      const rows = await tx`insert into booking_private.consumed_launches (digest, expires_at)
+        select ${Buffer.from(digest, "hex")}::bytea, ${deadline}::timestamptz
+        where ${deadline}::timestamptz > clock_timestamp()
+        on conflict (digest) do nothing returning 1`;
+      return rows.length === 1;
+    });
+  }
+
   async function readFeed() {
     if (!feedOperator || !feedCategory) return [];
     const rows = await sql`with checked as (
@@ -180,13 +196,20 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
     where freshness = 1 group by city, checked_at having count(distinct slots) = 1 order by city`;
 
     const category = "tourism-standard";
-    return rows.filter(row => Array.isArray(row.slots)).map(row => ({
-      city: row.city, category, checkedAt: row.checked_at.toISOString(),
-      slots: row.slots.filter(s => s && typeof s.date === "string" && /^\d{4}-\d\d-\d\d$/.test(s.date)
-        && /^([01]\d|2[0-3]):[0-5]\d$/.test(s.time) && Number.isSafeInteger(s.places) && s.places > 0
-      ).map(({ date, time, places }) => ({ city: row.city, date, time, places, category }))
-    }));
+    return rows.filter(row => Array.isArray(row.slots)).map(row => {
+      const slots = row.slots.filter(s => {
+        if (!s || typeof s.date !== "string") return false;
+        const day = new Date(s.date + "T00:00:00Z");
+        return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === s.date
+          && typeof s.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(s.time)
+          && Number.isSafeInteger(s.places) && s.places > 0;
+      }).map(({ date, time, places }) => ({ city: row.city, date, time, places, category }));
+      return {
+        city: row.city, category, checkedAt: row.checked_at.toISOString(),
+        complete: slots.length === row.slots.length, slots
+      };
+    });
   }
 
-  return { create, list, get, edit, stop, claim, transition, saveDocument, readDocument, readFeed };
+  return { create, list, get, edit, stop, claim, transition, saveDocument, readDocument, readFeed, consumeLaunch };
 }

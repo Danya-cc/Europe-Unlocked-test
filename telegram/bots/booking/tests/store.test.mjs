@@ -117,7 +117,55 @@ test("feed reads the newest full verified FR snapshot for the exact configured V
   assert.deepEqual(await store.readFeed(), []);
   const checkedAt = timestamp.toISOString();
   assert.deepEqual(await createStore(sql, key, labels).readFeed(), [
-    { city: "moscow", category: "tourism-standard", checkedAt, slots: [{ ...slot, places: 4 }] },
-    { city: "spb", category: "tourism-standard", checkedAt, slots: [] }
+    { city: "moscow", category: "tourism-standard", checkedAt, complete: true, slots: [{ ...slot, places: 4 }] },
+    { city: "spb", category: "tourism-standard", checkedAt, complete: true, slots: [] }
   ]);
+});
+
+test("a partial snapshot keeps usable slots, while contradictory official snapshots suppress the city", async () => {
+  const dashboard = "https://visa.vfsglobal.com/rus/ru/fra/dashboard";
+  const official = "https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment";
+  const feedOperator = "Synthetic VFS";
+  const feedCategory = "Synthetic verified standard";
+  const checkedAt = "2027-01-05T10:00:00.000Z";
+  const valid = { date: "2027-02-02", time: "09:30", places: 3 };
+  const missingTime = { date: "2027-02-03", time: "", places: 2 };
+  const missingCapacity = { date: "2027-02-04", time: "11:00", places: null };
+  async function insert(city, url, slots) {
+    await sql`insert into posting.dates_checks(country,city,operator,category,url,checked_at,slots)
+      values ('FR', ${city}, ${feedOperator}, ${feedCategory}, ${url}, ${checkedAt}, ${sql.json(slots)})`;
+  }
+  await sql`update posting.dates_routes set status = 'verified' where country = 'FR' and city in ('moscow','spb','ekb')`;
+  await insert("moscow", official, [valid, missingTime, missingCapacity]);
+  await insert("spb", dashboard, []);
+  await insert("spb", official, [valid]);
+  await insert("ekb", official, [missingTime, missingCapacity]);
+  const feed = await createStore(sql, key, { feedOperator, feedCategory }).readFeed();
+  assert.deepEqual(feed, [
+    { city: "ekb", category: "tourism-standard", checkedAt, complete: false, slots: [] },
+    { city: "moscow", category: "tourism-standard", checkedAt, complete: false,
+      slots: [{ city: "moscow", category: "tourism-standard", ...valid }] }
+  ]);
+});
+
+test("two workers can exchange a Telegram launch only once, and expired launches are refused and purged", async () => {
+  const digest = randomBytes(32).toString("hex");
+  const expired = randomBytes(32).toString("hex");
+  const future = new Date(Date.now() + 60000).toISOString();
+  const past = new Date(Date.now() - 60000).toISOString();
+  const otherWorker = createStore(sql, key);
+  assert.deepEqual((await Promise.all([
+    store.consumeLaunch(digest, future), otherWorker.consumeLaunch(digest, future)
+  ])).sort(), [false, true]);
+  assert.equal(await otherWorker.consumeLaunch(digest.toUpperCase(), future), false);
+  assert.equal(await store.consumeLaunch(expired, past), false);
+  assert.equal(await store.consumeLaunch("invalid", future), false);
+  assert.equal(await store.consumeLaunch(expired, "no-date"), false);
+  const one = await sql`select * from booking_private.consumed_launches`;
+  assert.equal(one.length, 1);
+  assert.deepEqual(Object.keys(one[0]).sort(), ["digest", "expires_at"]);
+  assert.equal(one[0].digest.toString("hex"), digest);
+  await sql`update booking_private.consumed_launches set expires_at = ${past} where digest = ${one[0].digest}`;
+  assert.equal(await store.consumeLaunch(expired, past), false);
+  assert.equal((await sql`select digest from booking_private.consumed_launches`).length, 0);
 });

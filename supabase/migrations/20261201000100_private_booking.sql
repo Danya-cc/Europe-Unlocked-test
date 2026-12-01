@@ -21,3 +21,11 @@ create table booking_private.applications (
 create index applications_owner_created on booking_private.applications (owner_id, created_at desc);
 alter table booking_private.applications enable row level security;
 revoke all on booking_private.applications from public, anon, authenticated;
+
+create table booking_private.consumed_launches (
+  digest bytea primary key check (octet_length(digest) = 32),
+  expires_at timestamptz not null
+);
+create index consumed_launches_expiry on booking_private.consumed_launches (expires_at);
+alter table booking_private.consumed_launches enable row level security;
+revoke all on booking_private.consumed_launches from public, anon, authenticated;
