@@ -169,3 +169,19 @@ test("two workers can exchange a Telegram launch only once, and expired launches
   assert.equal(await store.consumeLaunch(expired, past), false);
   assert.equal((await sql`select digest from booking_private.consumed_launches`).length, 0);
 });
+
+test("claim saves the winning check time atomically, preserving the previous check time when omitted", async () => {
+  const firstTime = "2027-01-05T08:00:00.000Z";
+  const secondTime = "2027-01-05T08:05:00.000Z";
+  const one = await store.create(owner, criteria, "claim-with-check");
+  const claimed = await store.claim(owner, one.id, one.revision, slot, firstTime);
+  assert.equal(claimed.checkedAt, firstTime);
+  assert.equal(claimed.revision, one.revision + 1);
+  await assert.rejects(store.claim(owner, one.id, one.revision, slot, secondTime), { status: 409 });
+  assert.equal((await store.get(owner, one.id)).checkedAt, firstTime);
+
+  const two = await store.create(owner, criteria, "claim-without-check");
+  const prior = await store.transition(owner, two.id, two.revision, "searching", "searching", { checkedAt: secondTime });
+  const legacy = await store.claim(owner, two.id, prior.revision, slot);
+  assert.equal(legacy.checkedAt, secondTime);
+});

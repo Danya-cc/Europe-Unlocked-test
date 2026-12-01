@@ -121,10 +121,10 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
     });
   }
 
-  function claim(owner, id, revision, slot) {
+  function claim(owner, id, revision, slot, checkedAt) {
     return mutate(owner, id, revision, "searching", "attempting", current => {
       editable(current);
-      return { slot, note: "" };
+      return { slot, note: "", checkedAt: checkedAt ?? current.checkedAt };
     });
   }
 
