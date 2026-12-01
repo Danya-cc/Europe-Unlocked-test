@@ -2,7 +2,7 @@ window.STATE =
 {
   "version": 2,
   "slug": "visa-booking",
-  "dir": "2026-12-01-visa-booking--wip",
+  "dir": "2026-12-01-visa-booking",
   "title": "Europe Unlocked — бот записи в визовый центр",
   "mode": "semi",
   "depth": "normal",
@@ -11,10 +11,10 @@ window.STATE =
   "memoryFile": "AGENTS.md",
   "memoryOwner": "autopilot",
   "skillDir": "C:/Users/after/.agents/skills/autopilot",
-  "baseCommit": null,
+  "baseCommit": "41fe3a9",
   "startedAt": "2026-12-01T09:58:53+05:00",
-  "updatedAt": "2026-12-01T10:14:28+05:00",
-  "finishedAt": null,
+  "updatedAt": "2026-12-01T10:55:47+05:00",
+  "finishedAt": "2026-12-01T10:55:47+05:00",
   "stages": [
     {
       "id": "preflight",
@@ -42,28 +42,35 @@ window.STATE =
     },
     {
       "id": "plan",
-      "status": "active",
-      "startedAt": "2026-12-01T10:13:36+05:00"
+      "status": "done",
+      "startedAt": "2026-12-01T10:13:36+05:00",
+      "finishedAt": "2026-12-01T10:14:40+05:00"
     },
     {
       "id": "build",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-01T10:14:40+05:00",
+      "finishedAt": "2026-12-01T10:41:14+05:00"
     },
     {
       "id": "review",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-01T10:41:14+05:00",
+      "finishedAt": "2026-12-01T10:53:44+05:00"
     },
     {
       "id": "final",
-      "status": "pending"
+      "status": "done",
+      "startedAt": "2026-12-01T10:53:44+05:00",
+      "finishedAt": "2026-12-01T10:55:47+05:00"
     }
   ],
   "requirements": {
     "total": 16,
-    "done": 0,
-    "inTicket": 16,
+    "done": 14,
+    "inTicket": 0,
     "inSpec": 0,
-    "placeholder": 0,
+    "placeholder": 2,
     "deferred": 0,
     "dropped": 0
   },
@@ -83,9 +90,19 @@ window.STATE =
       ],
       "review": "да — фундамент",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-12-01T10:14:42+05:00",
+      "finishedAt": "2026-12-01T10:28:55+05:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 1,
+      "repairFindings": [
+        "Различать неизвестную вместимость и пустой календарь"
+      ],
+      "tests": {
+        "passed": 6,
+        "failed": 0
+      },
+      "commit": "39c3037b"
     },
     {
       "id": "02",
@@ -109,9 +126,19 @@ window.STATE =
       ],
       "review": "нет",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-12-01T10:24:06+05:00",
+      "finishedAt": "2026-12-01T10:39:36+05:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 1,
+      "repairFindings": [
+        "Сверка ранее состоявшегося приёма и явная ошибка источника"
+      ],
+      "tests": {
+        "passed": 11,
+        "failed": 0
+      },
+      "commit": "7c1ab1e6"
     },
     {
       "id": "03",
@@ -135,16 +162,73 @@ window.STATE =
       ],
       "review": "да — вход",
       "model": "сильная",
-      "status": "pending",
+      "status": "done",
+      "startedAt": "2026-12-01T10:24:06+05:00",
+      "finishedAt": "2026-12-01T10:50:32+05:00",
       "retries": 0,
-      "repairs": 0
+      "repairs": 1,
+      "tests": {
+        "passed": 8,
+        "failed": 0
+      },
+      "commit": "cd80e607",
+      "repairFindings": [
+        "Действия в Telegram Web и вход из кнопки личного бота"
+      ]
+    },
+    {
+      "id": "F1",
+      "title": "Совместная запись, обновление окна и восстановление",
+      "requirements": [
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R11i",
+        "R13i"
+      ],
+      "blockedBy": [
+        "01",
+        "02",
+        "03"
+      ],
+      "wave": 3,
+      "zone": [],
+      "review": "да — ремонт ветки",
+      "model": "сильная",
+      "status": "done",
+      "retries": 0,
+      "repairs": 0,
+      "startedAt": "2026-12-01T10:44:04+05:00",
+      "finishedAt": "2026-12-01T10:53:42+05:00",
+      "tests": {
+        "passed": 31,
+        "failed": 0
+      },
+      "commit": "9169a592"
     }
   ],
-  "tests": null,
+  "tests": {
+    "passed": 31,
+    "failed": 0
+  },
   "debt": {
-    "placeholders": [],
+    "placeholders": [
+      "R03: живой источник расписания VFS",
+      "R05: подключение автоматической записи VFS"
+    ],
     "assumptions": [],
-    "emptyEnv": []
+    "emptyEnv": [
+      "BOOKING_DATABASE_URL",
+      "BOOKING_ENCRYPTION_KEY",
+      "BOOKING_BOT_TOKEN",
+      "BOOKING_OWNER_ID",
+      "BOOKING_WEBHOOK_SECRET",
+      "BOOKING_APP_URL",
+      "BOOKING_FEED_OPERATOR",
+      "BOOKING_FEED_CATEGORY",
+      "BOOKING_PROVIDER_MODULE"
+    ]
   },
   "additions": [],
   "coverage": {
@@ -156,7 +240,13 @@ window.STATE =
     ]
   },
   "concerns": [],
-  "blind": null,
+  "blind": {
+    "checked": 16,
+    "matched": 13,
+    "mismatches": [
+      "Реальный поиск и запись VFS, получение и доставка оригинального документа от оператора не подтверждены; мобильная проверка с вымышленным PDF пройдена."
+    ]
+  },
   "beats": [
     "2026-12-01T09:58:53+05:00",
     "2026-12-01T09:59:02+05:00",
@@ -172,9 +262,36 @@ window.STATE =
     "2026-12-01T10:14:13+05:00",
     "2026-12-01T10:14:14+05:00",
     "2026-12-01T10:14:26+05:00",
-    "2026-12-01T10:14:28+05:00"
+    "2026-12-01T10:14:28+05:00",
+    "2026-12-01T10:14:38+05:00",
+    "2026-12-01T10:14:40+05:00",
+    "2026-12-01T10:14:42+05:00",
+    "2026-12-01T10:24:03+05:00",
+    "2026-12-01T10:24:05+05:00",
+    "2026-12-01T10:24:06+05:00",
+    "2026-12-01T10:26:24+05:00",
+    "2026-12-01T10:28:55+05:00",
+    "2026-12-01T10:33:39+05:00",
+    "2026-12-01T10:34:04+05:00",
+    "2026-12-01T10:34:22+05:00",
+    "2026-12-01T10:35:03+05:00",
+    "2026-12-01T10:39:36+05:00",
+    "2026-12-01T10:40:23+05:00",
+    "2026-12-01T10:40:25+05:00",
+    "2026-12-01T10:41:14+05:00",
+    "2026-12-01T10:44:02+05:00",
+    "2026-12-01T10:44:04+05:00",
+    "2026-12-01T10:44:05+05:00",
+    "2026-12-01T10:50:32+05:00",
+    "2026-12-01T10:53:42+05:00",
+    "2026-12-01T10:53:44+05:00",
+    "2026-12-01T10:55:28+05:00",
+    "2026-12-01T10:55:30+05:00",
+    "2026-12-01T10:55:31+05:00",
+    "2026-12-01T10:55:33+05:00",
+    "2026-12-01T10:55:47+05:00"
   ],
-  "rev": 16,
+  "rev": 43,
   "waiting": null,
   "waits": [
     {
@@ -284,88 +401,314 @@ window.STATE =
       "g": "G3",
       "ok": true,
       "problems": 0
+    },
+    {
+      "t": "2026-12-01T10:14:40+05:00",
+      "k": "stage",
+      "id": "build",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-01T10:14:42+05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-12-01T10:24:03+05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 4,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:24:05+05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "review"
+    },
+    {
+      "t": "2026-12-01T10:24:06+05:00",
+      "k": "ticket",
+      "ids": [
+        "02",
+        "03"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-12-01T10:26:24+05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "repair",
+      "note": "Различать неизвестную вместимость и пустой календарь"
+    },
+    {
+      "t": "2026-12-01T10:28:55+05:00",
+      "k": "ticket",
+      "ids": [
+        "01"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 6,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:33:39+05:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 6,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:34:04+05:00",
+      "k": "add",
+      "key": "debt.placeholders",
+      "n": 2
+    },
+    {
+      "t": "2026-12-01T10:34:22+05:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 6,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:35:03+05:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "repair",
+      "note": "Сверка ранее состоявшегося приёма и явная ошибка источника"
+    },
+    {
+      "t": "2026-12-01T10:39:36+05:00",
+      "k": "ticket",
+      "ids": [
+        "02"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 11,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:40:23+05:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 24,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:40:25+05:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "review"
+    },
+    {
+      "t": "2026-12-01T10:41:14+05:00",
+      "k": "stage",
+      "id": "review",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-01T10:44:02+05:00",
+      "k": "tickets",
+      "n": 4
+    },
+    {
+      "t": "2026-12-01T10:44:04+05:00",
+      "k": "ticket",
+      "ids": [
+        "F1"
+      ],
+      "act": "start"
+    },
+    {
+      "t": "2026-12-01T10:44:05+05:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "repair",
+      "note": "Действия в Telegram Web и вход из кнопки личного бота"
+    },
+    {
+      "t": "2026-12-01T10:50:32+05:00",
+      "k": "ticket",
+      "ids": [
+        "03"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 8,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:53:42+05:00",
+      "k": "ticket",
+      "ids": [
+        "F1"
+      ],
+      "act": "done",
+      "tests": {
+        "passed": 31,
+        "failed": 0
+      }
+    },
+    {
+      "t": "2026-12-01T10:53:44+05:00",
+      "k": "stage",
+      "id": "final",
+      "act": "start"
+    },
+    {
+      "t": "2026-12-01T10:55:28+05:00",
+      "k": "tests",
+      "passed": 31,
+      "failed": 0
+    },
+    {
+      "t": "2026-12-01T10:55:30+05:00",
+      "k": "add",
+      "key": "report",
+      "n": 1
+    },
+    {
+      "t": "2026-12-01T10:55:31+05:00",
+      "k": "gate",
+      "g": "G4",
+      "ok": false,
+      "checked": 16,
+      "matched": 13
+    },
+    {
+      "t": "2026-12-01T10:55:33+05:00",
+      "k": "add",
+      "key": "debt.emptyEnv",
+      "n": 9
+    },
+    {
+      "t": "2026-12-01T10:55:47+05:00",
+      "k": "finish",
+      "result": "Личный бот France VFS проверен локально; реальный источник и запись VFS ожидают подключения"
     }
   ],
   "reqList": [
     {
       "id": "R01",
       "text": "«разрабатывать телеграм-бота»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R02",
       "text": "«он спрашивает данные пользователя»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R03",
       "text": "«на сайтах визовых центров находил свободные места»",
-      "status": "in-ticket"
+      "status": "placeholder",
+      "why": "Поиск по переданным снимкам проверен. Живого источника VFS пока нет"
     },
     {
       "id": "R04",
       "text": "«в даты, которые указал пользователь»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R05",
       "text": "«И автоматически его туда записывает»",
-      "status": "in-ticket"
+      "status": "placeholder",
+      "why": "Подтверждать точную запись; требуется разрешённый доступ к оператору"
     },
     {
       "id": "R06",
       "text": "«если удалось его записать»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R07",
       "text": "«PDF файл отправлять, с которым он придет в визовый центр»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R08",
       "text": "«проект Europe Unlocked, и мы будем делать этого большого бота там»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R09",
       "text": "«бота как leafvisa»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R10i",
       "text": "Условия совместной записи",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R11i",
       "text": "Управление заявками",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R12i",
       "text": "Изоляция персональных данных",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "R13i",
       "text": "Восстановление после сбоя",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "G01",
       "text": "«франция с другими городами москва, питер и еще один»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "G02",
       "text": "«пока что в кабинет не заходили но можно сделать вход в лк»",
-      "status": "in-ticket"
+      "status": "done"
     },
     {
       "id": "G03",
       "text": "«в нашей бд»",
-      "status": "in-ticket"
+      "status": "done"
     }
   ],
   "gates": {
@@ -386,7 +729,16 @@ window.STATE =
       "ok": true,
       "at": "2026-12-01T10:14:28+05:00",
       "problems": 0
+    },
+    "G4": {
+      "ok": false,
+      "at": "2026-12-01T10:55:31+05:00",
+      "checked": 16,
+      "matched": 13
     }
   },
-  "result": null
+  "result": "Личный бот France VFS проверен локально; реальный источник и запись VFS ожидают подключения",
+  "report": [
+    "Кира перепроверяет ручное предложение в кабинете: между снимками последним местом может воспользоваться другая заявка."
+  ]
 }
