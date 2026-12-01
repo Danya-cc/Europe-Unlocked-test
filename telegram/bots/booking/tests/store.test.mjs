@@ -1,0 +1,123 @@
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { createStore } from "../store.mjs";
+import { temporaryPostgres } from "./store-postgres.mjs";
+
+let cluster, sql, store;
+const key = randomBytes(32).toString("base64");
+const owner = "test-owner-a", otherOwner = "test-owner-b";
+const criteria = {
+  cities: ["moscow"], dateFrom: "2027-02-01", dateTo: "2027-02-28", timeFrom: "09:00", timeTo: "17:30",
+  weekdays: [1, 2, 3, 4, 5], excludedDates: [], mode: "review", email: "example@example.invalid",
+  applicants: [{ firstName: "Example", lastName: "Traveller", passport: "TEST-UNISSUED", birthDate: "2000-01-01" }]
+};
+before(async () => {
+  cluster = await temporaryPostgres();
+  sql = cluster.sql;
+  store = createStore(sql, key);
+});
+after(async () => { await cluster?.close(); });
+
+test("create persists encrypted criteria and deduplicates simultaneously repeated owner requests", async () => {
+  const [one, two] = await Promise.all([store.create(owner, criteria, "create-one"), store.create(owner, criteria, "create-one")]);
+  assert.equal(one.id, two.id);
+  assert.equal(one.status, "searching");
+  assert.deepEqual(one.criteria, criteria);
+  assert.deepEqual(await createStore(sql, key).get(owner, one.id), one);
+  const separate = await store.create(otherOwner, criteria, "create-one");
+  assert.notEqual(separate.id, one.id);
+  assert.deepEqual((await store.list(owner)).map(item => item.id), [one.id]);
+  await assert.rejects(store.get(otherOwner, one.id), { status: 404 });
+  const [{ stored, readable }] = await sql`select row_to_json(a)::text as stored,
+    has_schema_privilege('anon', 'booking_private', 'usage') as readable
+    from booking_private.applications a where id = ${one.id}`;
+  assert.equal(readable, false);
+  assert.ok(!stored.includes(criteria.email) && !stored.includes(criteria.applicants[0].passport));
+  await assert.rejects(createStore(sql, randomBytes(32).toString("base64")).get(owner, one.id));
+});
+
+const slot = { city: "moscow", date: "2027-02-02", time: "09:30", places: 1, category: "tourism-standard" };
+
+test("only one worker can claim a revision, stale edits and foreign operations fail, and stopping survives reopening", async () => {
+  const row = await store.create(owner, criteria, "race");
+  const changed = { ...criteria, timeTo: "15:45" };
+  await assert.rejects(store.edit(otherOwner, row.id, row.revision, changed), { status: 404 });
+  const edited = await store.edit(owner, row.id, row.revision, changed);
+  assert.equal(edited.criteria.timeTo, "15:45");
+  assert.ok(edited.revision > row.revision);
+  await assert.rejects(store.stop(owner, row.id, row.revision), { status: 409 });
+  const results = await Promise.allSettled([store.claim(owner, row.id, edited.revision, slot), store.claim(owner, row.id, edited.revision, slot)]);
+  assert.deepEqual(results.map(x => x.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal(results.find(x => x.status === "rejected").reason.status, 409);
+  const claimed = results.find(x => x.status === "fulfilled").value;
+  assert.equal(claimed.status, "attempting");
+  assert.deepEqual(claimed.slot, slot);
+  await assert.rejects(store.stop(owner, row.id, claimed.revision), { status: 409 });
+  const review = await store.transition(owner, row.id, claimed.revision, "attempting", "needs_action", { note: "Test note", checkedAt: "2027-01-05T09:00:00Z" });
+  assert.equal(review.note, "Test note");
+  assert.equal(review.checkedAt, "2027-01-05T09:00:00.000Z");
+  await assert.rejects(store.transition(owner, row.id, review.revision, "searching", "expired"), { status: 409 });
+  const stopped = await store.stop(owner, row.id, review.revision);
+  assert.equal((await createStore(sql, key).get(owner, row.id)).status, "stopped");
+  await assert.rejects(store.claim(owner, row.id, stopped.revision, slot), { status: 409 });
+});
+
+test("confirmation persists the original PDF exactly once and only the owner can retrieve it", async () => {
+  const one = await store.create(owner, criteria, "confirm-once");
+  const claimed = await store.claim(owner, one.id, one.revision, slot);
+  const bytes = Buffer.from("%PDF-1.4\nSYNTHETIC-LOCAL-TEST\n%%EOF");
+  const original = { slot, reference: "TEST-REFERENCE", bytes };
+  const result = await Promise.allSettled([
+    store.saveDocument(owner, one.id, claimed.revision, original),
+    store.saveDocument(owner, one.id, claimed.revision, original)
+  ]);
+  assert.equal(result.find(item => item.status === "rejected").reason.status, 409);
+  const confirmed = result.find(item => item.status === "fulfilled").value;
+  assert.equal(confirmed.status, "confirmed");
+  assert.equal(confirmed.hasDocument, true);
+  assert.equal(confirmed.reference, original.reference);
+  await assert.rejects(store.saveDocument(owner, one.id, confirmed.revision, original), { status: 409 });
+  const uncertain = await store.transition(owner, one.id, confirmed.revision, "confirmed", "uncertain", { note: "Delivery status unknown" });
+  await assert.rejects(store.saveDocument(owner, one.id, uncertain.revision, original), { status: 409 });
+  const reopened = createStore(sql, key);
+  assert.deepEqual(Buffer.from(await reopened.readDocument(owner, one.id)), bytes);
+  await assert.rejects(reopened.readDocument(otherOwner, one.id), { status: 404 });
+  await assert.rejects(reopened.transition(owner, one.id, uncertain.revision, "uncertain", "uncertain", { reference: "changed" }), { status: 409 });
+  const [{ document, private_data }] = await sql`select document, private_data from booking_private.applications where id = ${one.id}`;
+  assert.equal(document.includes(bytes), false);
+  assert.equal(private_data.includes(Buffer.from(original.reference)), false);
+  assert.equal(private_data.includes(Buffer.from(criteria.applicants[0].passport)), false);
+  assert.equal(private_data.includes(Buffer.from(criteria.email)), false);
+});
+
+test("feed reads the newest full verified FR snapshot for the exact configured VFS standard route", async () => {
+  const dashboard = "https://visa.vfsglobal.com/rus/ru/fra/dashboard";
+  const official = "https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment";
+  const labels = { feedOperator: "Test VFS operator", feedCategory: "Test ordinary short-stay tourism" };
+  const timestamp = new Date("2027-01-05T09:00:00Z");
+  const known = { date: "2027-02-02", time: "09:30", places: 4 };
+  async function check(city, url, custom = {}) {
+    const entry = { country: "FR", operator: labels.feedOperator, category: labels.feedCategory, slots: [known], timestamp, ...custom };
+    await sql`insert into posting.dates_checks(country,city,operator,category,url,checked_at,slots) values
+      (${entry.country}, ${city}, ${entry.operator}, ${entry.category}, ${url}, ${entry.timestamp}, ${sql.json(entry.slots)})`;
+  }
+  await sql`update posting.dates_routes set status = 'verified' where city in ('moscow','spb','kazan')`;
+  await check("moscow", dashboard, { timestamp: new Date("2027-01-05T08:59:00Z"), slots: [{ ...known, places: 1 }] });
+  await check("moscow", official);
+  await check("spb", official, { slots: [] });
+  await check("ekb", official);
+  await check("kazan", official);
+  await check("spb", official, { country: "IT" });
+  await check("spb", official, { category: labels.feedCategory + " premium" });
+  await check("spb", official, { operator: labels.feedOperator + " other" });
+  await check("spb", dashboard + "?redirect=elsewhere");
+  await check("spb", "https://visa.vfsglobal.com.example.invalid/rus/ru/fra/dashboard");
+  await check("spb", "https://visa.vfsglobal.com/rus/ru/ita/dashboard");
+  assert.deepEqual(await store.readFeed(), []);
+  const checkedAt = timestamp.toISOString();
+  assert.deepEqual(await createStore(sql, key, labels).readFeed(), [
+    { city: "moscow", category: "tourism-standard", checkedAt, slots: [{ ...slot, places: 4 }] },
+    { city: "spb", category: "tourism-standard", checkedAt, slots: [] }
+  ]);
+});
