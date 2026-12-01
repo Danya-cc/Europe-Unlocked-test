@@ -84,14 +84,11 @@ export function createBookingHttpServer({ owner, webhookSecret, appUrl, botToken
     const stamped = Number(params.get("auth_date")) * 1000;
     const current = now();
     if (!Number.isSafeInteger(stamped) || stamped <= 0 || stamped > current + 30000 || stamped + 300000 <= current) throw unauthorized();
-    let user, chat;
-    try {
-      user = JSON.parse(params.get("user"));
-      if (params.has("chat")) chat = JSON.parse(params.get("chat"));
-    } catch { throw unauthorized(); }
-    if (String(user?.id) !== owner || user.is_bot || params.has("receiver") ||
-        (params.has("chat_type") && !["private", "sender"].includes(params.get("chat_type"))) ||
-        (params.has("chat") && (chat?.type !== "private" || String(chat.id) !== owner))) throw unauthorized();
+    let user;
+    try { user = JSON.parse(params.get("user")); } catch { throw unauthorized(); }
+    const otherContext = ["chat", "receiver", "chat_type", "chat_instance", "start_param", "chat_join_request_query_id"];
+    if (String(user?.id) !== owner || user.is_bot || !params.get("query_id")?.trim() ||
+        otherContext.some(field => params.has(field))) throw unauthorized();
     if (!await consumeLaunch(hash, new Date(stamped + 300000).toISOString())) throw unauthorized();
     for (const [id, expiry] of sessions) if (expiry <= current) sessions.delete(id);
     const token = randomBytes(32).toString("base64url");

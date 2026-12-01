@@ -3,8 +3,8 @@
 const cities = { moscow: "Москва", spb: "Санкт-Петербург", ekb: "Екатеринбург" };
 const weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const statuses = {
-  searching: "Идёт поиск", attempting: "Запрос в VFS", needs_action: "Требуется действие",
-  uncertain: "Проверьте результат", confirmed: "PDF ожидает отправки", delivering: "Отправляем PDF",
+  searching: "Идёт поиск", attempting: "Запрос в VFS", needs_action: "Предложено окно",
+  confirmed: "PDF ожидает отправки", delivering: "Отправляем PDF",
   delivered: "PDF доставлен", stopped: "Поиск остановлен", expired: "Период завершён"
 };
 const attention = new Set(["needs_action", "uncertain", "confirmed"]);
@@ -35,6 +35,10 @@ async function run(control, action) {
   try { await action(); } catch (e) { showError(e); } finally { control.disabled = false; }
 }
 function formatDate(s) { return s ? s.split("-").reverse().join(".") : "—"; }
+function statusText(r) {
+  if (r.status === "uncertain") return r.hasDocument ? "Проверьте доставку PDF" : "Сверьте запись в VFS";
+  return statuses[r.status];
+}
 function title(record) { return record.criteria.applicants.map(p => p.firstName + " " + p.lastName).join(", "); }
 function cityText(codes) { return codes.map(c => cities[c]).join(", "); }
 function windowText(slot) { return cities[slot.city] + " · " + formatDate(slot.date) + " в " + slot.time + " (местное время)"; }
@@ -102,7 +106,7 @@ function renderList(items) {
   const group = el("div", undefined, "cards");
   for (const r of shown) {
     const card = el("article", undefined, "card");
-    card.append(el("span", statuses[r.status], "status"), el("h3", title(r)), el("p", cityText(r.criteria.cities)),
+    card.append(el("span", statusText(r), "status"), el("h3", title(r)), el("p", cityText(r.criteria.cities)),
       el("p", timeRange(r.criteria)), button("Открыть заявку", () => openCard(r.id)));
     group.append(card);
   }
@@ -143,7 +147,7 @@ function renderCard(r) {
   const top = el("div", undefined, "section-head");
   top.append(el("h2", "Карточка заявки"), button("Обновить", () => openCard(r.id), "text-button"));
   const card = el("article", undefined, "panel");
-  card.append(el("span", statuses[r.status], "status"), el("h3", title(r)));
+  card.append(el("span", statusText(r), "status"), el("h3", title(r)));
   if (r.note) card.append(el("p", r.note, "note"));
   else if (r.status === "searching") card.append(el("p", "Ожидает первой проверки."));
   const pairs = [["Центры", cityText(c.cities)], ["Период и часы", timeRange(c)],
@@ -151,31 +155,62 @@ function renderCard(r) {
     ["Исключённые даты", c.excludedDates.length ? c.excludedDates.map(formatDate).join(", ") : "Нет"],
     ["Режим", c.mode === "auto" ? "Разрешена автоматическая попытка" : "Проверка в кабинете"],
     ["Контактная почта", c.email], ["Последние проверенные данные", checkedAt(r)]];
-  if (r.slot) pairs.push([r.hasDocument ? "Подтверждённый приём" : "Найденное окно", windowText(r.slot)]);
+  if (r.slot) {
+    const slotLabel = r.hasDocument ? "Подтверждённый приём" : ["uncertain", "attempting"].includes(r.status) ? "Окно попытки записи" : "Найденное окно";
+    pairs.push([slotLabel, windowText(r.slot)]);
+  }
   if (r.reference) pairs.push(["Номер подтверждения", r.reference]);
   card.append(details(pairs));
   const actions = el("div", undefined, "actions");
+  async function change(action, fields = {}) {
+    const current = sequence;
+    const record = await request("/api/applications/" + r.id + "/" + action, "POST", { revision: r.revision, ...fields });
+    if (current === sequence) {
+      section = "card";
+      renderCard(record);
+      view.focus({ preventScroll: true });
+    }
+  }
+  function ask(label, question, approval, action, fields) {
+    const trigger = button(label, () => {
+      section = "decision";
+      sequence++;
+      const group = el("fieldset", undefined, "decision");
+      const cancel = button("Отмена", () => {
+        section = "card";
+        group.remove();
+        actions.hidden = false;
+        trigger.focus();
+      });
+      const accept = button(approval, async () => {
+        cancel.disabled = true;
+        try { await change(action, fields); } finally { cancel.disabled = false; }
+      }, "primary");
+      const controls = el("div", undefined, "actions");
+      controls.append(accept, cancel);
+      group.append(el("legend", question), controls);
+      actions.hidden = true;
+      card.append(group);
+      cancel.focus();
+    });
+    return trigger;
+  }
   if (["searching", "needs_action"].includes(r.status) && !r.hasDocument) {
-    actions.append(button("Изменить условия", () => formView(r)), button("Остановить поиск", async () => {
-      if (!window.confirm("Остановить поиск по этой заявке?")) return;
-      const result = await request("/api/applications/" + r.id + "/stop", "POST", { revision: r.revision });
-      renderCard(result);
-    }));
+    actions.append(button("Изменить условия", () => formView(r)),
+      ask("Остановить поиск", "Остановить поиск по этой заявке?", "Подтвердить остановку", "stop"));
   }
   if (["searching", "needs_action", "uncertain", "expired"].includes(r.status) && !r.hasDocument) {
     actions.append(button("Приложить подтверждение VFS", () => confirmView(r), "primary"));
   }
   if (r.status === "uncertain" && !r.hasDocument) {
-    actions.append(button("Проверила в VFS — записи нет", async () => {
-      if (!window.confirm("Вы лично проверили всех участников в официальном кабинете VFS и убедились, что запись отсутствует? Заявка будет остановлена.")) return;
-      renderCard(await request("/api/applications/" + r.id + "/reconcile-absent", "POST", { revision: r.revision, attested: true }));
-    }));
+    actions.append(ask("Проверила в VFS — записи нет", "Вы лично проверили всех участников в официальном кабинете VFS и убедились, что запись отсутствует? Заявка будет остановлена.",
+      "Подтвердить отсутствие записи", "reconcile-absent", { attested: true }));
   }
   if (["confirmed", "uncertain"].includes(r.status) && r.hasDocument) {
-    actions.append(button(r.status === "uncertain" ? "Проверила чат, повторить отправку" : "Отправить сохранённый PDF", async () => {
-      if (r.status === "uncertain" && !window.confirm("Проверьте личный чат. Первый PDF мог дойти. Отправить ещё один экземпляр?")) return;
-      renderCard(await request("/api/applications/" + r.id + "/send", "POST", { revision: r.revision }));
-    }, "primary"));
+    actions.append(r.status === "uncertain"
+      ? ask("Проверила чат, повторить отправку", "Первый PDF мог дойти. Вы проверили личный чат и хотите отправить ещё один экземпляр?",
+        "Повторно отправить PDF", "send")
+      : button("Отправить сохранённый PDF", () => change("send"), "primary"));
   }
   card.append(actions);
   view.replaceChildren(top, card, guide());

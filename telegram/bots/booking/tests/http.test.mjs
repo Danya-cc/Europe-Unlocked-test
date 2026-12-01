@@ -14,6 +14,7 @@ function signedLaunch(id = owner, timestamp = at, extra = {}) {
     auth_date: String(Math.floor(timestamp / 1000)), query_id: randomUUID(),
     user: JSON.stringify({ id: Number(id), first_name: "Тест" }), ...extra
   };
+  for (const key of Object.keys(params)) if (params[key] === undefined) delete params[key];
   const data = Object.keys(params).sort().map(k => k + "=" + params[k]).join("\n");
   const secret = createHmac("sha256", "WebAppData").update(botToken).digest();
   params.hash = createHmac("sha256", secret).update(data).digest("hex");
@@ -92,6 +93,20 @@ test("signed launch exchanges once for a reusable, expiring owner session", asyn
   }
   clock += 31 * 60000;
   assert.equal((await list(token)).status, 401);
+});
+
+test("owner launch requires the signed inline-button query ID and rejects direct, join and attachment contexts", async t => {
+  const get = await start(t);
+  for (const context of [
+    { query_id: undefined }, { query_id: " " }, { chat_type: "private", query_id: undefined }, { chat_type: "sender" },
+    { chat_instance: "123" }, { chat: JSON.stringify({ type: "private", id: +owner }) },
+    { receiver: JSON.stringify({ id: 100002 }) }, { start_param: "sample" }, { chat_join_request_query_id: "sample" }
+  ]) {
+    const res = await get("/api/session", json("POST", { initData: signedLaunch(owner, at, context) }));
+    assert.equal(res.status, 401, JSON.stringify(context));
+  }
+  const normal = await get("/api/session", json("POST", { initData: signedLaunch() }));
+  assert.equal(normal.status, 200);
 });
 
 test("application mutations bind the owner and revision, preserve the uploaded PDF, and ignore foreign recipients", async t => {
