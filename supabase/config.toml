@@ -5,3 +5,7 @@ verify_jwt = false
 [functions.dates-bot]
 # Setup is authorized by a short-lived, single-use database grant.
 verify_jwt = false
+
+[functions.booking-telegram]
+# Telegram verifies deliveries with its secret header; setup requires a single-use grant.
+verify_jwt = false
