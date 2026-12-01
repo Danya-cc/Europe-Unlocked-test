@@ -1,0 +1,273 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createBookingService } from "../service.mjs";
+
+const owner = "test-owner";
+const start = "2026-12-01T08:00:00.000Z";
+const applicants = [
+  { firstName: "Test", lastName: "One", passport: "TEST001", birthDate: "1990-02-28" },
+  { firstName: "Test", lastName: "Two", passport: "TEST002", birthDate: "2016-02-29" }
+];
+const criteria = {
+  cities: ["moscow", "spb", "ekb"], dateFrom: "2026-12-01", dateTo: "2026-12-10",
+  timeFrom: "10:00", timeTo: "17:00", weekdays: [1, 2, 3, 4, 5], excludedDates: ["2026-12-03"],
+  mode: "auto", email: "test@example.invalid", applicants
+};
+const slot = { city: "moscow", date: "2026-12-02", time: "10:00", places: 2, category: "tourism-standard" };
+const pdf = Buffer.from("%PDF-1.7\nlocal fixture\n%%EOF\n");
+const reference = "TEST-REFERENCE";
+const complete = { status: "confirmed", slot, bytes: pdf, reference, passports: ["TEST002", "TEST001"] };
+
+function harness({ provider, deliver = async () => {} } = {}) {
+  let clock = new Date(start);
+  let feed = [];
+  const rows = new Map();
+  const docs = new Map();
+  let sequence = 0;
+  const failure = status => Object.assign(new Error("private-database-detail"), { status });
+  const get = (user, id) => {
+    const row = rows.get(id);
+    if (row?.owner !== user) throw failure(404);
+    return structuredClone(row.record);
+  };
+  const update = (user, id, revision, from, to, patch = {}) => {
+    const row = get(user, id);
+    if (![from].flat().includes(row.status) || row.revision !== revision) throw failure(409);
+    Object.assign(row, patch, { revision: revision + 1, status: to, updatedAt: clock.toISOString() });
+    rows.get(id).record = row;
+    return structuredClone(row);
+  };
+  const store = {
+    get, list: user => [...rows.values()].filter(row => row.owner === user).map(row => structuredClone(row.record)),
+    create(user, form, key) {
+      const existing = [...rows.values()].find(row => row.owner === user && row.key === key);
+      if (existing) return structuredClone(existing.record);
+      const id = String(++sequence);
+      rows.set(id, { owner: user, key, record: { id, status: "searching", revision: 1, criteria: form, slot: null,
+        reference: null, checkedAt: null, note: "", hasDocument: false, updatedAt: clock.toISOString() } });
+      return get(user, id);
+    },
+    edit: (u, id, rev, form) => update(u, id, rev, ["searching", "needs_action"], "searching", { criteria: form }),
+    stop: (u, id, rev) => update(u, id, rev, ["searching", "needs_action"], "stopped"),
+    claim: (u, id, rev, selected, checkedAt) => update(u, id, rev, "searching", "attempting",
+      { slot: selected, ...(checkedAt ? { checkedAt } : {}) }),
+    transition: update,
+    saveDocument(u, id, rev, { slot: selected, reference: ref, bytes }) {
+      const row = update(u, id, rev, ["attempting", "needs_action", "uncertain"], "confirmed",
+        { slot: selected, reference: ref, hasDocument: true, note: "" });
+      docs.set(id, Buffer.from(bytes));
+      return row;
+    },
+    readDocument(u, id) { get(u, id); return docs.get(id); },
+    readFeed() { if (feed instanceof Error) throw feed; return feed; }
+  };
+  const options = { store, provider, deliver, now: () => clock };
+  return { service: createBookingService(options), restart: () => createBookingService(options),
+    clock: value => { clock = new Date(value); }, feed: value => { feed = value; } };
+}
+
+function snapshot(city, slots, checkedAt = start) {
+  return { city, category: "tourism-standard", checkedAt, slots };
+}
+
+test("private applications reject invalid conditions and applicant data before search or edit", async () => {
+  const { service } = harness();
+  for (const change of [
+    { cities: ["unknown"] }, { weekdays: [0] }, { timeFrom: "25:00" }, { dateFrom: "2026-02-30" },
+    { dateTo: "2026-11-25" }, { excludedDates: ["tomorrow"] }, { mode: "default" }, { email: "unknown" },
+    { applicants: [] }, { applicants: [{ ...applicants[0], birthDate: "2028-01-01" }] },
+    { applicants: [{ ...applicants[0], lastName: "" }] },
+    { applicants: [applicants[0], { ...applicants[1], passport: "test001" }] }
+  ]) {
+    await assert.rejects(async () => service.create(owner, { ...criteria, ...change }, "invalid"), { status: 400 });
+  }
+  const record = await service.create(owner, criteria, "once");
+  assert.equal((await service.create(owner, criteria, "once")).id, record.id);
+  await assert.rejects(async () => service.edit(owner, record.id, record.revision, { ...criteria, mode: "" }), { status: 400 });
+  await assert.rejects(async () => service.get("other", record.id), { status: 404 });
+  assert.equal((await service.list(owner)).length, 1);
+});
+
+
+test("search distinguishes coverage, uses current group capacity, city time and inclusive limits, then expires", async () => {
+  const { service, feed, clock } = harness();
+  const req = await service.create(owner, { ...criteria, mode: "review" }, "review");
+  const read = () => service.get(owner, req.id);
+  await service.tick(owner);
+  assert.match((await read()).note, /нет свежих проверенных данных/i);
+  assert.equal((await read()).checkedAt, null);
+  const windows = [
+    { ...slot, places: 1, date: "2026-12-10", time: "17:00" }, { ...slot, date: "2026-12-01", time: "10:59" },
+    { ...slot, date: "2026-12-03" }, { ...slot, date: "2026-12-05" }, { ...slot, time: "17:01" },
+    { ...slot, date: "2026-12-11" }, { ...slot, category: "premium" }
+  ];
+  feed([snapshot("moscow", windows), snapshot("spb", []), snapshot("ekb", [{ ...slot, city: "ekb", date: "2026-12-01", time: "12:59" }])]);
+  await service.tick(owner);
+  const checked = await read();
+  assert.equal(checked.status, "searching");
+  assert.equal(checked.checkedAt, start);
+  assert.match(checked.note, /подходящих мест.*нет/i);
+  feed([{ ...snapshot("moscow", []), complete: false }, snapshot("spb", []), snapshot("ekb", [])]);
+  await service.tick(owner);
+  assert.doesNotMatch((await read()).note, /подходящих мест.*нет/i);
+  feed(new Error("private upstream error"));
+  await service.tick(owner);
+  assert.equal((await read()).checkedAt, start);
+  assert.match((await read()).note, /нет свежих проверенных данных/i);
+  clock("2026-12-01T08:10:00.000Z");
+  feed([snapshot("moscow", [slot])]);
+  await service.tick(owner);
+  assert.equal((await read()).status, "searching", "stale data");
+  feed([snapshot("moscow", [slot], "2026-12-01T08:11:00Z")]);
+  await service.tick(owner);
+  assert.equal((await read()).status, "searching", "future snapshot");
+  const changed = { ...slot, date: "2026-12-10", time: "17:00" };
+  feed([{ ...snapshot("moscow", [changed], "2026-12-01T08:10:00Z"), complete: false }]);
+  await service.tick(owner);
+  assert.equal((await read()).status, "needs_action");
+  assert.deepEqual((await read()).slot, changed);
+  const ending = await service.create(owner, { ...criteria, cities: ["ekb", "moscow"], dateTo: "2026-12-01" }, "expiry");
+  feed([]);
+  clock("2026-12-01T13:30:00.000Z");
+  await service.tick(owner);
+  assert.equal((await service.get(owner, ending.id)).status, "searching", "17:00 still ahead in Moscow");
+  clock("2026-12-01T14:01:00.000Z");
+  await service.tick(owner);
+  assert.equal((await service.get(owner, ending.id)).status, "expired");
+});
+
+
+test("manual confirmation verifies the whole group and source PDF; a double click delivers the original only once", async () => {
+  const deliveries = [];
+  const { service } = harness({ deliver: async (user, bytes, r) => deliveries.push([user, Buffer.from(bytes), r.reference]) });
+  const record = await service.create(owner, criteria, "offline");
+  const input = { slot, bytes: pdf, reference, attested: true };
+  for (const bad of [
+    { attested: false }, { bytes: Buffer.from("discarded upload") }, { bytes: Buffer.from("%PDF-1.7\ntruncated") },
+    { reference: "" }, { slot: { ...slot, places: 1 } }, { slot: { ...slot, category: "premium" } },
+    { slot: { ...slot, date: "2026-12-03" } }
+  ]) {
+    await assert.rejects(async () => service.confirm(owner, record.id, record.revision, { ...input, ...bad }), { status: 400 });
+    assert.equal((await service.get(owner, record.id)).revision, record.revision);
+  }
+  const results = await Promise.allSettled([1, 2].map(() => service.confirm(owner, record.id, record.revision, input)));
+  assert.equal(results.filter(r => r.status === "fulfilled" && r.value.status === "delivered").length, 1);
+  assert.equal(results.filter(r => r.status === "rejected" && r.reason.status === 409).length, 1);
+  assert.deepEqual(deliveries, [[owner, pdf, reference]]);
+  const saved = await service.get(owner, record.id);
+  assert.equal(saved.hasDocument, true);
+  await assert.rejects(async () => service.send(owner, saved.id, saved.revision), { status: 409 });
+  await assert.rejects(async () => service.confirm("other", saved.id, saved.revision, input), { status: 404 });
+});
+
+
+test("only a claimed automatic request books; verify the exact official result and never retry unresolved outcomes", async () => {
+  for (const [outcome, expected] of [
+    [complete, "delivered"], [{ status: "needs_action" }, "needs_action"],
+    [{ ...complete, passports: ["TEST001", "TEST001"] }, "uncertain"],
+    [{ ...complete, slot: { ...slot, city: "spb" } }, "uncertain"],
+    [{ ...complete, bytes: Buffer.from("error") }, "uncertain"], [new Error("sensitive external data"), "uncertain"],
+    [{ status: "unknown" }, "uncertain"]
+  ]) {
+    let attempts = 0;
+    const deliveries = [];
+    const { service, feed } = harness({ provider: { async book({ record, slot: requested, attemptKey }) {
+      attempts++;
+      assert.equal(record.status, "attempting");
+      assert.deepEqual(requested, slot);
+      assert.ok(attemptKey);
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    } }, deliver: async (user, bytes) => deliveries.push([user, Buffer.from(bytes)]) });
+    const request = await service.create(owner, criteria, "app");
+    feed([snapshot("moscow", [slot])]);
+    await Promise.all([service.tick(owner), service.tick(owner)]);
+    await service.tick(owner);
+    const record = await service.get(owner, request.id);
+    assert.equal(record.status, expected);
+    assert.equal(attempts, 1);
+    assert.equal(record.checkedAt, start);
+    assert.equal(record.hasDocument, expected === "delivered");
+    assert.deepEqual(deliveries, expected === "delivered" ? [[owner, pdf]] : []);
+    assert.doesNotMatch(record.note, /sensitive|TEST00/);
+  }
+  for (const [mode, provider] of [["review", { book: assert.fail }], ["auto", undefined]]) {
+    const { service, feed } = harness({ provider });
+    const record = await service.create(owner, { ...criteria, mode }, "manual");
+    feed([snapshot("moscow", [slot])]);
+    await service.tick(owner);
+    const pending = await service.get(owner, record.id);
+    assert.equal(pending.status, "needs_action");
+    assert.match(pending.note, /кабинет/i);
+  }
+});
+
+
+test("restarts recover stalled booking and delivery without replay, resending a saved file only on explicit action", async () => {
+  for (const stage of ["booking", "delivery"]) {
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    let attempts = 0;
+    let sends = 0;
+    const { service, feed, clock, restart } = harness({
+      provider: { async book() { attempts++; if (stage === "booking") { entered.resolve(); await finish.promise; } return complete; } },
+      deliver: async () => { sends++; if (stage === "delivery") { entered.resolve(); await finish.promise; } }
+    });
+    const r = await service.create(owner, criteria, "crash");
+    feed([snapshot("moscow", [slot])]);
+    const inFlight = service.tick(owner);
+    await entered.promise;
+    const replacement = restart();
+    await replacement.tick(owner);
+    assert.equal((await replacement.get(owner, r.id)).status, stage === "booking" ? "attempting" : "delivering");
+    clock("2026-12-01T08:30:00.000Z");
+    await replacement.tick(owner);
+    await replacement.tick(owner);
+    const uncertain = await replacement.get(owner, r.id);
+    assert.equal(uncertain.status, "uncertain");
+    assert.equal(uncertain.hasDocument, stage === "delivery");
+    finish.resolve();
+    await inFlight;
+    assert.equal((await replacement.get(owner, r.id)).status, "uncertain");
+    assert.equal(attempts, 1);
+    assert.equal(sends, stage === "delivery" ? 1 : 0);
+    if (stage === "delivery") {
+      assert.equal((await replacement.send(owner, r.id, uncertain.revision)).status, "delivered");
+      assert.equal(sends, 2);
+    } else {
+      await assert.rejects(() => replacement.send(owner, r.id, uncertain.revision), { status: 409 });
+    }
+  }
+
+  for (const definitelyNotSent of [false, true]) {
+    let sends = 0;
+    const { service, restart } = harness({ deliver: async () => {
+      if (++sends === 1) throw Object.assign(new Error("private-delivery-error"), { definitelyNotSent });
+    } });
+    const r = await service.create(owner, criteria, "delivery-error");
+    const after = await service.confirm(owner, r.id, r.revision, { slot, bytes: pdf, reference, attested: true });
+    assert.equal(after.status, definitelyNotSent ? "confirmed" : "uncertain");
+    assert.doesNotMatch(after.note, /private/);
+    const resumed = restart();
+    await resumed.tick(owner);
+    assert.equal(sends, 1);
+    assert.equal((await resumed.send(owner, after.id, after.revision)).status, "delivered");
+    assert.equal(sends, 2);
+  }
+});
+
+
+test("an appointment start one second in the past cannot be automatically booked in either city", async () => {
+  let attempts = 0;
+  const { service, feed, clock } = harness({ provider: { book() { attempts++; return complete; } } });
+  const r = await service.create(owner, criteria, "seconds");
+  clock("2026-12-01T08:00:01.000Z");
+  feed([
+    snapshot("moscow", [{ ...slot, date: "2026-12-01", time: "11:00" }]),
+    snapshot("ekb", [{ ...slot, city: "ekb", date: "2026-12-01", time: "13:00" }])
+  ]);
+  await service.tick(owner);
+  assert.equal(attempts, 0);
+  assert.equal((await service.get(owner, r.id)).status, "searching");
+});
+
