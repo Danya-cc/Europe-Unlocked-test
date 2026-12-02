@@ -53,6 +53,17 @@ function dateLines(slots) {
   flush();
   return lines.join("\n");
 }
+function observedDateLines(slots) {
+  const days = new Map();
+  for (const {date,time} of slots) {
+    if (!days.has(date)) days.set(date,[]);
+    if (time) days.get(date).push(time);
+  }
+  return [...days].map(([date,times]) => {
+    const label = new Date(date+"T12:00:00Z").toLocaleDateString("ru-RU", {day:"numeric",month:"long",year:"numeric",timeZone:"UTC"});
+    return label + (times.length ? " · " + times.join(", ") : "");
+  }).join("\n");
+}
 export function renderCards(rows, checkedAt) {
   const groups = new Map();
   for (const r of rows.filter(r=>r.slots.length)) {
@@ -66,8 +77,10 @@ export function renderCards(rows, checkedAt) {
     const title = first.flag + " Виза " + first.destination + " · " + (one ? "подача " + first.location : "запись в " + countNames[group.length] + " городах");
     const blocks = ["<b>" + escape(title) + "</b>"];
     if (group.some(r=>r.slots.some(s=>s.time))) blocks.push("Время приёма указано по месту подачи.");
-    for (const row of group) blocks.push((one ? "" : "<b>" + escape(row.name) + "</b>\n") + dateLines(row.slots));
-    blocks.push(escape(first.category) + " · " + escape(first.operator) + "\nПроверено " + checkedAt.toLocaleDateString("ru-RU",{timeZone:"Europe/Moscow"}) + " в " + clock(checkedAt,"Europe/Moscow") + " мск");
+    if (first.sourceCity) blocks.push(escape(first.sourceCity) + " · " + escape(first.operator) + " · " + escape(first.category));
+    for (const row of group) blocks.push((one ? "" : "<b>" + escape(row.name) + "</b>\n") + (row.sourceCity ? observedDateLines(row.slots) : dateLines(row.slots)));
+    const attribution = first.sourceCity ? "По данным Leaf Visa на " : escape(first.category) + " · " + escape(first.operator) + "\nПроверено ";
+    blocks.push(attribution + checkedAt.toLocaleDateString("ru-RU",{timeZone:"Europe/Moscow"}) + " в " + clock(checkedAt,"Europe/Moscow") + " мск");
     const text = blocks.join("\n\n");
     if (text.length > 4096) {
       if (!one) { const cut = Math.ceil(group.length/2); render(group.slice(0,cut)); render(group.slice(cut)); }

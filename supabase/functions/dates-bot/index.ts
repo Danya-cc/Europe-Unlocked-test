@@ -1,6 +1,7 @@
 import postgres from "npm:postgres@3.4.7";
 import { createHash } from "node:crypto";
 import { handleChecks } from "./checks.mjs";
+import { collectMoscow } from "./leaf.mjs";
 
 const db = postgres(Deno.env.get("SUPABASE_DB_URL")!, {max: 1, prepare: false});
 const checkText = "Проверка связи. Бот Europe Unlocked подключён к теме „Свободные даты на визу“.";
@@ -18,6 +19,24 @@ async function telegram(token: string, method: string, params: Record<string, un
 Deno.serve(async req => {
   if (req.method !== "POST") return new Response(null, {status: 405});
   const path = new URL(req.url).pathname;
+  if (path.endsWith("/sources/collect")) {
+    const ticket = req.headers.get("X-Dates-Ticket") ?? "";
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ticket)) return new Response(null,{status:403});
+    const [grant] = await db`update posting.dates_poll_ticket set ticket=null
+      where singleton and ticket=${ticket}::uuid and expires_at>now() returning singleton`;
+    if (!grant) return new Response(null,{status:403});
+    const checkedAt = new Date();
+    const reports = await collectMoscow();
+    await db.begin(async tx => {
+      for (const report of reports) {
+        await tx`insert into posting.dates_source_previews(provider,checked_at,status,drafts,detail)
+          values(${report.provider},${checkedAt},${report.status},${tx.json(report.drafts)},${report.detail ?? null})
+          on conflict(provider) do update set checked_at=excluded.checked_at,status=excluded.status,
+          drafts=excluded.drafts,detail=excluded.detail where posting.dates_source_previews.checked_at < excluded.checked_at`;
+      }
+    });
+    return Response.json({sources:reports.map(r=>({provider:r.provider,status:r.status,drafts:r.drafts.length}))});
+  }
   if (path.endsWith("/cards/preview") || path.endsWith("/cards/prepare")) {
     return handleChecks(req, db, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY"), path.endsWith("/preview"));
   }
