@@ -1,9 +1,11 @@
 import { normalize, renderCards } from "./cards.mjs";
+import { franceCategory } from "./france-audit.mjs";
 
 const origin = "https://www.leafvisa.io";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const maxAge = 20 * 60_000;
 const zone = "Europe/Moscow";
+export const almavivaCategories = ["Tourism - C","Tourism - C · Premium"];
 const feeds = [
   {mission:"fra", slug:"franciya", sources:[
     {id:"vfs", operator:"VFS Global", city:"Москва", flag:"🇫🇷", destination:"во Францию", booking:"https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment"},
@@ -24,11 +26,12 @@ async function readPage(url) {
   return JSON.parse(data[1]).props.pageProps;
 }
 
-function isFresh(timestamp, now) {
-  return Number.isSafeInteger(timestamp) && timestamp <= now + 60_000 && timestamp >= now - maxAge;
+function isFresh(timestamp, now, ageLimit) {
+  return Number.isSafeInteger(timestamp) && timestamp <= now + 60_000 && timestamp >= now - ageLimit;
 }
 
 async function readSource(source, feed, rows, read, now) {
+  const ageLimit = source.id === "vfs" ? 5 * 60_000 : maxAge;
   const matching = rows.filter(row => row.providerName === source.operator && row.city === source.city);
   if (matching.some(row => !["live","closed"].includes(row.phase))) throw new Error("Неизвестный статус раздачи");
   const live = matching.filter(row => row.phase === "live");
@@ -46,13 +49,13 @@ async function readSource(source, feed, rows, read, now) {
       throw new Error("Карточка не совпала с направлением");
     if (v.phase === "closed") continue;
     if (v.phase !== "live" || v.endedAt !== null || !Array.isArray(v.days)) throw new Error("Неизвестное состояние карточки");
-    if (!isFresh(v.lastSeenAt, now)) { stale = true; continue; }
+    if (!isFresh(v.lastSeenAt, now, ageLimit)) { stale = true; continue; }
     const slots = [];
     const today = new Intl.DateTimeFormat("sv-SE",{timeZone:zone}).format(now);
     for (const day of v.days) {
       if (typeof day.available !== "boolean") throw new Error("Неизвестный статус даты");
       if (!day.available) continue;
-      if (!isFresh(day.lastSeen,now)) { stale = true; continue; }
+      if (!isFresh(day.lastSeen,now,ageLimit)) { stale = true; continue; }
       if (!Array.isArray(day.times)) throw new Error("Неизвестный формат часов");
       if (day.date < today) continue;
       if (!day.times.length) slots.push({date:day.date});
@@ -86,7 +89,19 @@ export async function collectMoscow(read = readPage, now = Date.now()) {
         throw new Error("Не удалось прочитать ленту Москвы");
     } catch (error) { return feed.sources.map(source => failed(source,error)); }
     return Promise.all(feed.sources.map(async source => {
-      try { return await readSource(source,feed,rows,read,now); }
+      try {
+        if (source.id !== "almaviva" && source.id !== "vfs") return await readSource(source,feed,rows,read,now);
+        const france = source.id === "vfs";
+        const categories = france ? ["standard","prime_time"] : almavivaCategories;
+        const groups = await Promise.all(categories.map(async category => {
+          try { return await readSource(source,feed,rows.filter(r=>(france ? franceCategory(r.category) : r.category) === category),read,now); }
+          catch (error) { return failed(source,error); }
+        }));
+        const categoryStatuses = Object.fromEntries(groups.map((r,i)=>[categories[i],r.status]));
+        const status = ["draft","error","stale","no_live_cards"].find(s=>groups.some(r=>r.status === s));
+        return {provider:source.id, status, drafts:groups.flatMap(r=>r.drafts), categoryStatuses,
+          detail:groups.find(r=>r.detail)?.detail};
+      }
       catch (error) { return failed(source,error); }
     }));
   }));

@@ -3,5 +3,5 @@
 verify_jwt = false
 
 [functions.dates-bot]
-# Setup is authorized by a short-lived, single-use database grant.
+# Setup uses a single-use ticket. Telegram webhooks verify Telegram's secret header.
 verify_jwt = false
