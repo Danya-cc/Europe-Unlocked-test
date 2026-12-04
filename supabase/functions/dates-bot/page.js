@@ -1,51 +1,101 @@
 import pngjs from "pngjs";
 import { Buffer } from "node:buffer";
 
-export const visaMetricPage = "https://ru-appointment.visametric.com/ru";
+export const visaMetricPage = Deno.env.get("PAGE_URL")?.trim();
 const readySelector = ".intro_bg #mailConfirmCodeControl";
 const viewport = {width: 900, height: 950, deviceScaleFactor: 1};
 const maxSize = 5 * 1024 * 1024;
 const maxPixels = 5_000_000;
-// The second name is the existing secret in the deployed Supabase project.
+
 const backupToken = () => globalThis.Deno?.env.get("BROWSERLESS_API_TOKEN")?.trim() ||
   globalThis.Deno?.env.get("BROWSERIESS_API_KEY")?.trim();
 
-export async function captureVisaMetric(read = fetch, token = backupToken(), backupOnly = false) {
-  if (backupOnly) return captureBackup(read, token);
+// Добавлен параметр userData
+export async function captureVisaMetric(read = fetch, token = backupToken(), backupOnly = false, userData = null) {
+  if (backupOnly) return captureBackup(read, token, userData);
   try {
-    return await captureMicrolink(read);
+    return await captureMicrolink(read, userData);
   } catch (error) {
     const transient = /^(RENDER_HTTP_(408|429|5\d\d)|RENDER_INVALID_(RESULT|IMAGE)|RENDER_UNEXPECTED_FRAME)$/.test(error?.message) ||
       error instanceof TypeError || error instanceof SyntaxError || ["AbortError", "TimeoutError"].includes(error?.name);
     if (!token || !transient) throw error;
   }
-  return captureBackup(read, token);
+  return captureBackup(read, token, userData);
 }
 
-async function captureBackup(read, token) {
+async function captureBackup(read, token, userData) {
   if (!token) throw new Error("BROWSERLESS_KEY_MISSING");
-  const url = new URL("https://production-sfo.browserless.io/screenshot");
+  
+  // Используем эндпоинт /function для выполнения кастомного скрипта Puppeteer
+  const url = new URL("https://production-sfo.browserless.io/function");
   url.searchParams.set("token", token);
-  const body = {
-    url: visaMetricPage, viewport, options: {type: "png", fullPage: true},
-    gotoOptions: {waitUntil: "networkidle2", timeout: 20000},
-    waitForSelector: {selector: readySelector, timeout: 8000},
-  };
+  
+  // Безопасно экранируем данные пользователя для вставки в JS-код
+  const safeUserData = userData ? JSON.stringify(userData) : "null";
+
+  // Формируем JS-код для Puppeteer
+  const code = `
+    export default async function ({ page }) {
+      await page.goto("${visaMetricPage}", { waitUntil: "networkidle2", timeout: 20000 });
+      await page.waitForSelector("${readySelector}", { timeout: 8000 });
+      
+      const userData = ${safeUserData};
+      if (userData) {
+        // Вводим код в поле
+        await page.type("${readySelector}", userData);
+        
+        // Имитируем нажатие Enter для отправки формы
+        await page.keyboard.press("Enter");
+        
+        // ВАЖНО: Если Enter не отправляет форму, раскомментируйте строку ниже и укажите селектор кнопки
+        // await page.click('СЕЛЕКТОР_КНОПКИ_ОТПРАВИТЬ');
+        
+        // Ждем 3 секунды, чтобы страница успела загрузить результат после ввода кода
+        await new Promise(r => setTimeout(r, 3000));
+      }
+      
+      // Возвращаем скриншот в формате base64 (так безопаснее для API)
+      return { data: await page.screenshot({ fullPage: true, type: "png", encoding: "base64" }) };
+    }
+  `;
+
+  const body = { code };
+  
   let response;
   try {
-    response = await read(url, {method: "POST", headers: {"Content-Type": "application/json", "Cache-Control": "no-cache"},
-      redirect: "error", signal: AbortSignal.timeout(35000), body: JSON.stringify(body)});
+    response = await read(url, {
+      method: "POST", 
+      headers: {"Content-Type": "application/json", "Cache-Control": "no-cache"},
+      redirect: "error", 
+      signal: AbortSignal.timeout(35000), // Даем чуть больше времени из-за ожидания ввода
+      body: JSON.stringify(body)
+    });
   } catch {
-    // A fetch error may include the URL with its credential.
     throw new Error("BROWSERLESS_UNAVAILABLE");
   }
+  
   if (!response.ok) throw new Error("BROWSERLESS_HTTP_" + response.status);
-  return croppedPng(response);
+  
+  // Разбираем base64 ответ от Browserless
+  const result = await response.json();
+  if (!result || !result.data) throw new Error("RENDER_INVALID_RESULT");
+  
+  const buffer = Buffer.from(result.data, 'base64');
+  
+  // Создаем искусственный Response, чтобы передать его в функцию обрезки croppedPng
+  const imageResponse = new Response(buffer, { 
+    headers: { 
+      "content-type": "image/png", 
+      "content-length": String(buffer.length) 
+    } 
+  });
+  
+  return croppedPng(imageResponse);
 }
 
-async function captureMicrolink(read) {
+async function captureMicrolink(read, userData) {
   const api = new URL("https://api.microlink.io/");
-  api.search = new URLSearchParams({
+  const params = new URLSearchParams({
     url: visaMetricPage,
     "screenshot.fullPage": "true",
     "screenshot.type": "png",
@@ -55,7 +105,29 @@ async function captureMicrolink(read) {
     waitForSelector: readySelector,
     force: "true",
     meta: "false",
-  }).toString();
+  });
+
+  // Если есть данные, добавляем сценарий (actions) для Microlink
+  if (userData) {
+    params.append("action.type", "type");
+    params.append("action.selector", readySelector);
+    params.append("action.text", userData);
+    
+    // Имитируем нажатие Enter
+    params.append("action.1.type", "press");
+    params.append("action.1.key", "Enter");
+    
+    // Если нужна кнопка, замените действия выше на:
+    // params.append("action.1.type", "click");
+    // params.append("action.1.selector", "СЕЛЕКТОР_КНОПКИ");
+    
+    // Ждем загрузки после ввода
+    params.append("action.2.type", "wait");
+    params.append("action.2.timeout", "3000");
+  }
+
+  api.search = params.toString();
+  
   const response = await read(api, {signal: AbortSignal.timeout(45000)});
   if (!response.ok) throw new Error("RENDER_HTTP_" + response.status);
   const result = await response.json();
@@ -79,7 +151,6 @@ async function croppedPng(image) {
       Number(image.headers.get("content-length")) > maxSize) throw new Error("RENDER_INVALID_IMAGE");
   const bytes = await image.arrayBuffer();
   if (bytes.byteLength < 45 || bytes.byteLength > maxSize) throw new Error("RENDER_INVALID_IMAGE");
-  // Renderer metadata can describe the viewport. The PNG header describes the whole page.
   const header = new DataView(bytes);
   const width = header.getUint32(16);
   const height = header.getUint32(20);

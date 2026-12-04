@@ -27,7 +27,8 @@ export function screenshotCommand(update) {
   return {chatId: m.chat.id, requestId: m.message_id};
 }
 
-export async function sendScreenshot(chatId, token, telegram, capture = captureVisaMetric) {
+// Функция получения скриншота, распознавания текста через OCR.space (Engine 3) и отправки результата
+export async function processScreenshot(chatId, token, telegram, capture = captureVisaMetric) {
   let photo;
   try {
     photo = await capture();
@@ -36,39 +37,98 @@ export async function sendScreenshot(chatId, token, telegram, capture = captureV
     console.error("VisaMetric screenshot:", reason);
     return {status: "render_failed", reason};
   }
+
+  const apiKey = Deno.env.get("OCR_SPACE_API_KEY");
+  if (!apiKey) {
+    console.error("Missing OCR_SPACE_API_KEY");
+    return {status: "api_unconfigured"};
+  }
+
   const data = new FormData();
-  data.set("chat_id", String(chatId));
-  data.set("photo", photo, "visametric.png");
+  data.set("file", photo, "visametric.png");
+  data.set("OCREngine", "3"); // Используем Engine 3 (лучше для скриншотов и таблиц)
+  data.set("language", "auto"); // Можно сменить на "ger" (немецкий) или "rus" (русский)
+
+  let ocrText = "";
   try {
-    const sent = await telegram(token, "sendPhoto", data);
+    const resp = await fetch("https://api.ocr.space/parse/image", {
+      method: "POST",
+      headers: { "apikey": apiKey },
+      body: data,
+    });
+    
+    const body = await resp.json();
+    
+    if (!resp.ok || body.IsErroredOnProcessing) {
+      console.error("OCR API error:", body?.ErrorMessage || resp.statusText);
+      return {status: "api_rejected"};
+    }
+
+    ocrText = body?.ParsedResults?.[0]?.ParsedText || "";
+    ocrText = ocrText.trim();
+
+    if (!ocrText) {
+      return {status: "ocr_empty"};
+    }
+  } catch (error) {
+    console.error("OCR API network error:", error?.message ?? "NETWORK");
+    return {status: "api_failed", reason: error?.message ?? "NETWORK"};
+  }
+
+  // Отправляем распознанный текст в Telegram
+  // Обрезаем до 3500 символов, оставляя место для заголовка (лимит TG - 4096)
+  const safeText = ocrText.slice(0, 3500); 
+  const finalMessage = `🔍 <b>Результат распознавания (Engine 3):</b>\n\n${safeText}`;
+  
+  try {
+    const sent = await telegram(token, "sendMessage", {
+      chat_id: chatId,
+      text: finalMessage,
+      parse_mode: "HTML"
+    });
+
     if (sent?.chat?.type === "private" && String(sent.chat.id) === String(chatId) &&
-        Number.isSafeInteger(sent.message_id) && sent.message_id > 0 && sent.photo?.length > 0) {
-      const largest = sent.photo.reduce((a, b) => a.width * a.height >= b.width * b.height ? a : b);
-      return {status: "sent", photoId: sent.message_id, width: largest.width, height: largest.height};
+        Number.isSafeInteger(sent.message_id) && sent.message_id > 0) {
+      return {status: "sent", messageId: sent.message_id};
     }
     return {status: "unconfirmed"};
   } catch (error) {
     const message = error?.message ?? "";
-    if (/^sendPhoto: .*(chat not found|can't initiate conversation|bot was blocked)/i.test(message)) {
+    if (/^sendMessage: .*(chat not found|can't initiate conversation|bot was blocked)/i.test(message)) {
       return {status: "start_required"};
     }
-    return {status: message.startsWith("sendPhoto: ") ? "rejected" : "unconfirmed"};
+    return {status: message.startsWith("sendMessage: ") ? "rejected" : "unconfirmed"};
   }
 }
 
 async function deliver(db, token, telegram, chatId, requestId, notifyOnFailure = Boolean(requestId), backupOnly = false) {
-  const result = await sendScreenshot(chatId, token, telegram, () => captureVisaMetric(fetch, undefined, backupOnly));
+  const result = await processScreenshot(chatId, token, telegram, () => captureVisaMetric(fetch, undefined, backupOnly));
+  
   if (result.status === "sent") {
+    // last_photo_id теперь хранит message_id текстового сообщения (для защиты от дублей)
     await db`update posting.dates_screenshot_recipient
-      set last_result='sent', last_photo_id=${result.photoId}, last_sent_at=now()
+      set last_result='sent', last_photo_id=${result.messageId}, last_sent_at=now()
       where singleton and chat_id=${chatId} and last_request_id=${requestId}
-        and (last_photo_id is null or last_photo_id<${result.photoId})`;
+        and (last_photo_id is null or last_photo_id<${result.messageId})`;
   } else {
     await db`update posting.dates_screenshot_recipient set last_result=${result.status}
       where singleton and chat_id=${chatId} and last_request_id=${requestId}`;
-    if (notifyOnFailure && ["render_failed", "rejected"].includes(result.status)) {
-      await telegram(token, "sendMessage", {chat_id: chatId,
-        text: "Не удалось прислать свежий скриншот VisaMetric. Попробуйте /germany чуть позже."});
+      
+    const errorStatuses = ["render_failed", "api_failed", "api_rejected", "ocr_empty", "rejected", "api_unconfigured"];
+    if (notifyOnFailure && errorStatuses.includes(result.status)) {
+      let failText = "Не удалось обработать свежий скриншот VisaMetric. Попробуйте /germany чуть позже.";
+      
+      if (result.status === "ocr_empty") {
+        failText = "Скриншот получен, но текст на нём не распознан (возможно, дат нет).";
+      } else if (result.status === "render_failed") {
+        failText = "Не удалось получить снимок страницы VisaMetric. Попробуйте позже.";
+      } else if (result.status === "api_rejected" || result.status === "api_failed") {
+        failText = "Сервис распознавания текста временно недоступен. Попробуйте позже.";
+      } else if (result.status === "api_unconfigured") {
+        failText = "Ошибка конфигурации бота: отсутствует API ключ OCR.";
+      }
+
+      await telegram(token, "sendMessage", {chat_id: chatId, text: failText});
     }
   }
   return result;
@@ -98,10 +158,10 @@ async function activate(req, db, token, telegram, url) {
   const hook = await telegram(token, "getWebhookInfo");
   if (hook.url !== url) return Response.json({error: "WEBHOOK_UNCONFIRMED"}, {status: 502});
 
-  // Only the first setup sends a photo. A new private command can always request another.
+  // Обновлен список статусов для возможности повторной отправки при первичной настройке
   const [first] = await db`update posting.dates_screenshot_recipient set last_result='pending'
     where singleton and chat_id=${recipient.chat_id} and last_request_id=0 and last_photo_id is null
-    and last_result in ('idle','render_failed','rejected','start_required') returning chat_id`;
+    and last_result in ('idle','render_failed','rejected','start_required','api_unconfigured','api_failed','api_rejected','ocr_empty') returning chat_id`;
   const initial = first ? await deliver(db, token, telegram, first.chat_id, 0) : null;
   return Response.json({webhook: true, initial});
 }

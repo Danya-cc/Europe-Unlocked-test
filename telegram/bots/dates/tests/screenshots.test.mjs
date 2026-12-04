@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { handleScreenshots, screenshotCommand, sendScreenshot } from "../../../../supabase/functions/dates-bot/screenshots.js";
-import { captureVisaMetric, visaMetricPage } from "../../../../supabase/functions/dates-bot/page.js";
+const testEnv = {PAGE_URL: "https://example.test/", OCR_SPACE_API_KEY: "unit-test-only"};
+globalThis.Deno = {env: {get: name => testEnv[name]}};
+const {handleScreenshots, screenshotCommand, processScreenshot} = await import("../../../../supabase/functions/dates-bot/screenshots.js");
+const {captureVisaMetric, visaMetricPage} = await import("../../../../supabase/functions/dates-bot/page.js");
 const {PNG} = createRequire(new URL("../../../../supabase/functions/dates-bot/package.json", import.meta.url))("pngjs");
 
 function pageFixture(height = 1200, width = 900) {
@@ -83,11 +85,9 @@ test("Microlink outage switches once to Browserless for the shared crop", async 
       assert.equal(init.method, "POST");
       assert.equal(init.headers["Content-Type"], "application/json");
       const body = JSON.parse(init.body);
-      assert.equal(body.url, visaMetricPage);
-      assert.deepEqual(body.options, {type: "png", fullPage: true});
-      assert.equal(body.addStyleTag, undefined);
-      assert.equal(body.selector, undefined);
-      return new Response(png, {headers: {"content-type": "image/png"}});
+      assert.equal(url.pathname, "/function");
+      assert.ok(body.code.includes(visaMetricPage));
+      return Response.json({data: png.toString("base64")});
     };
     const bytes = await (await captureVisaMetric(read, "test-token")).arrayBuffer();
     const cropped = PNG.sync.read(Buffer.from(bytes));
@@ -121,14 +121,25 @@ test("link and command work in private chats and ignore groups, bots and differe
   assert.equal(screenshotCommand(bot), null);
 });
 
-test("a private command uploads once on Telegram retries and a new command takes another picture", async t => {
+test("a private command sends OCR text once on Telegram retries and takes a fresh picture for each new command", async t => {
   const url = "https://example.test/functions/v1/dates-bot/telegram";
   const token = "unit-test-only";
   const header = createHmac("sha256", token).update("Europe Unlocked/dates-bot/telegram/v1").digest("hex");
   const request = (msg, secret = header) => new Request(url, {method: "POST",
     headers: {"X-Telegram-Bot-Api-Secret-Token": secret}, body: JSON.stringify(msg)});
   const telegramMethods = [];
-  const fetchMock = t.mock.method(globalThis, "fetch", renderer());
+  const render = renderer();
+  const fetchMock = t.mock.method(globalThis, "fetch", async (target, options) => {
+    if (target !== "https://api.ocr.space/parse/image") return render(target, options);
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers.apikey, testEnv.OCR_SPACE_API_KEY);
+    const file = options.body.get("file");
+    assert.equal(file.type, "image/png");
+    const cropped = PNG.sync.read(Buffer.from(await file.arrayBuffer()));
+    assert.equal(cropped.width, page.width);
+    assert.equal(cropped.height, 120);
+    return Response.json({ParsedResults: [{ParsedText: "sample text"}]});
+  });
   let latest = 0;
   let sent = 0;
   const db = async (parts, ...values) => {
@@ -145,16 +156,10 @@ test("a private command uploads once on Telegram retries and a new command takes
   };
   const telegram = async (_, method, form) => {
     telegramMethods.push(method);
-    assert.equal(method, "sendPhoto");
-    assert.equal(form.get("chat_id"), "42");
-    assert.equal(form.get("photo").type, "image/png");
-    assert.deepEqual([...form.keys()].sort(), ["chat_id", "photo"]);
-    const bytes = Buffer.from(await form.get("photo").arrayBuffer());
-    const cropped = PNG.sync.read(bytes);
-    assert.equal(cropped.width, page.width);
-    assert.equal(cropped.height, 120);
-    return {message_id: ++sent, chat: {type: "private", id: 42},
-      photo: [{file_id: "test", width: cropped.width, height: cropped.height}]};
+    assert.equal(method, "sendMessage");
+    assert.equal(form.chat_id, 42);
+    assert.match(form.text, /sample text$/);
+    return {message_id: ++sent, chat: {type: "private", id: 42}};
   };
   const handle = req => handleScreenshots(req, db, token, telegram, url);
   assert.equal((await handle(request(update(1), "wrong"))).status, 403);
@@ -172,8 +177,8 @@ test("a private command uploads once on Telegram retries and a new command takes
   await handle(request(update(1, "/start germany")));
   await handle(request(update(3)));
   assert.equal(sent, 2);
-  assert.deepEqual(telegramMethods, ["sendPhoto", "sendPhoto"]);
-  assert.equal(fetchMock.mock.callCount(), 4);
+  assert.deepEqual(telegramMethods, ["sendMessage", "sendMessage"]);
+  assert.equal(fetchMock.mock.callCount(), 6);
 });
 
 test("an unknown setup action is rejected before accessing the database or Telegram", async () => {
@@ -182,10 +187,11 @@ test("an unknown setup action is rejected before accessing the database or Teleg
   assert.equal((await handleScreenshots(request, assert.fail, "test", assert.fail, url)).status, 400);
 });
 
-test("a blocked private chat or a mismatched receipt cannot confirm delivery", async () => {
+test("a blocked private chat or a mismatched receipt cannot confirm delivery", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ParsedResults: [{ParsedText: "sample text"}]}));
   const capture = async () => new Blob([png], {type: "image/png"});
-  const blocked = async () => { throw new Error("sendPhoto: Forbidden: bot was blocked by the user"); };
-  assert.equal((await sendScreenshot(42, "token", blocked, capture)).status, "start_required");
+  const blocked = async () => { throw new Error("sendMessage: Forbidden: bot was blocked by the user"); };
+  assert.equal((await processScreenshot(42, "token", blocked, capture)).status, "start_required");
   const other = async () => ({message_id: 1, chat: {id: -10, type: "supergroup"}, photo: [{}]});
-  assert.equal((await sendScreenshot(42, "token", other, capture)).status, "unconfirmed");
+  assert.equal((await processScreenshot(42, "token", other, capture)).status, "unconfirmed");
 });
