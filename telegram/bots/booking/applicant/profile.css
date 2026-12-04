@@ -1,0 +1,7 @@
+:root{font-family:Inter,system-ui,sans-serif;color:#172b36;background:#f5f8f9}
+main{max-width:36rem;margin:1rem auto;padding:1.25rem;background:white;border-radius:1rem}
+h1{margin-top:0}fieldset{padding:0;border:0}label{display:block;margin:0 0 1rem}
+input,select,button{font:inherit;padding:.65rem;border:1px solid #657984;border-radius:.4rem;box-sizing:border-box}
+input:not([type=checkbox]),select,button{display:block;width:100%;margin-top:.3rem}
+button{background:#114d63;color:white;cursor:pointer}button:disabled{opacity:.6}
+#error{color:#992829}#route{font-weight:600}

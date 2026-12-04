@@ -9,6 +9,7 @@ before(async () => {
   cluster = await temporaryPostgres();
   sql = cluster.sql;
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261201000200_booking_intake.sql', import.meta.url), 'utf8'));
+  await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261204000100_intake_routes.sql', import.meta.url), 'utf8'));
 });
 after(async () => { await cluster?.close(); });
 
@@ -20,7 +21,7 @@ test('personal start and keyboard create a group, keep it private, and replay sa
   assert.match(start.text,/Франци/);
   assert.ok(start.reply_markup.keyboard.flat().includes('Новая заявка'));
   await send(owner,2,'Новая заявка');
-  await send(owner,3,'Москва, Екатеринбург');
+  await send(owner,3,'Франция');
   assert.match((await send(owner,4,'31.02.2090')).text,/дат/iu);
   await send(owner,5,'01.05.2090');
   assert.match((await send(owner,6,'30.04.2090')).text,/раньше/);
@@ -34,7 +35,7 @@ test('personal start and keyboard create a group, keep it private, and replay sa
   assert.equal(await send(owner,9,'2'),null);
   const [{n}]=await sql`select count(*)::int as n from booking_intake.requests where owner_id = ${owner}`;
   assert.equal(n,1);
-  assert.match((await send(owner,10,'Мои заявки')).text,/Екатеринбург/);
+  assert.match((await send(owner,10,'Мои заявки')).text,/VFS Global · Москва/);
   assert.match((await send(202,11,'Мои заявки')).text,/пока нет/);
   assert.equal(await handleUpdate(sql,{...message(owner,12,'/start'),chat:{type:'group',id:-100}},12),null);
 });
