@@ -6,6 +6,7 @@ import { deliverMoscow } from "./vms-delivery.mjs";
 import { compareFrance } from "./france-audit.mjs";
 import { datesBotName, handleScreenshots } from "./screenshots.mjs";
 
+const BOT_ENABLED = true;
 const db = postgres(Deno.env.get("SUPABASE_DB_URL")!, {max: 1, prepare: false});
 const checkText = "Проверка связи. Бот Europe Unlocked подключён к теме „Свободные даты на визу“.";
 
@@ -28,11 +29,12 @@ function tokenFor(username: string) {
 }
 
 Deno.serve(async req => {
+  if (!BOT_ENABLED) return Response.json({status: "disabled"});
   if (req.method !== "POST") return new Response(null, {status: 405});
   const path = new URL(req.url).pathname;
   if (path.endsWith("/telegram") || path.endsWith("/telegram/setup")) {
     return handleScreenshots(req, db, tokenFor(datesBotName), telegram,
-      Deno.env.get("SUPABASE_URL") + "/functions/v1/dates-bot/telegram", Deno.env.get("OCR_SPACE_API_KEY"));
+      Deno.env.get("SUPABASE_URL") + "/functions/v1/dates-bot/telegram");
   }
   if (path.endsWith("/sources/collect")) {
     const ticket = req.headers.get("X-Dates-Ticket") ?? "";

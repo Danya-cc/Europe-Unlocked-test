@@ -1,13 +1,8 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { captureVisaMetric, visaMetricPage } from "./visametric.mjs";
-import { sendAnnouncement } from "./notice-ocr.mjs";
+import { captureVisaMetric } from "./visametric.mjs";
 
 export const datesBotName = "Europe_Unlocked_Dates_bot";
-const moscowTime = new Intl.DateTimeFormat("ru-RU", {
-  timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", year: "numeric",
-  hour: "2-digit", minute: "2-digit", second: "2-digit",
-});
 const ok = () => new Response(null, {status: 200});
 const denied = () => new Response(null, {status: 403});
 
@@ -37,15 +32,13 @@ export async function sendScreenshot(chatId, token, telegram, capture = captureV
   try {
     photo = await capture();
   } catch (error) {
-    console.error("VisaMetric screenshot:", /^RENDER_[A-Z0-9_]+$/.test(error?.message) ? error.message : "RENDER_FAILED");
-    return {status: "render_failed"};
+    const reason = /^(?:BROWSERLESS|SOURCE|RENDER)_[A-Z0-9_]+$/.test(error?.message) ? error.message : "RENDER_FAILED";
+    console.error("VisaMetric screenshot:", reason);
+    return {status: "render_failed", reason};
   }
   const data = new FormData();
   data.set("chat_id", String(chatId));
   data.set("photo", photo, "visametric.png");
-  data.set("caption", "Германия · VisaMetric\nГлавная страница записи · " + moscowTime.format(new Date()) +
-    " мск\n\nНовый скриншот — /germany");
-  data.set("reply_markup", JSON.stringify({inline_keyboard: [[{text: "Открыть VisaMetric", url: visaMetricPage}]]}));
   try {
     const sent = await telegram(token, "sendPhoto", data);
     if (sent?.chat?.type === "private" && String(sent.chat.id) === String(chatId) &&
@@ -63,14 +56,13 @@ export async function sendScreenshot(chatId, token, telegram, capture = captureV
   }
 }
 
-async function deliver(db, token, telegram, chatId, requestId, ocrKey, notifyOnFailure = Boolean(requestId)) {
-  const result = await sendScreenshot(chatId, token, telegram);
+async function deliver(db, token, telegram, chatId, requestId, notifyOnFailure = Boolean(requestId), backupOnly = false) {
+  const result = await sendScreenshot(chatId, token, telegram, () => captureVisaMetric(fetch, undefined, backupOnly));
   if (result.status === "sent") {
     await db`update posting.dates_screenshot_recipient
       set last_result='sent', last_photo_id=${result.photoId}, last_sent_at=now()
-      where singleton and chat_id=${chatId} and last_request_id=${requestId}`;
-    result.ocr = await sendAnnouncement(ocrKey, chatId, result.photoId, token, telegram);
-    if (result.ocr.status === "delivery_unconfirmed") console.warn("VisaMetric announcement delivery unconfirmed");
+      where singleton and chat_id=${chatId} and last_request_id=${requestId}
+        and (last_photo_id is null or last_photo_id<${result.photoId})`;
   } else {
     await db`update posting.dates_screenshot_recipient set last_result=${result.status}
       where singleton and chat_id=${chatId} and last_request_id=${requestId}`;
@@ -82,25 +74,22 @@ async function deliver(db, token, telegram, chatId, requestId, ocrKey, notifyOnF
   return result;
 }
 
-async function activate(req, db, token, telegram, url, ocrKey) {
+async function activate(req, db, token, telegram, url) {
   const action = new URL(req.url).search;
-  if (action && !["?action=send", "?action=send-ocr"].includes(action)) return new Response(null, {status: 400});
+  if (action && !["?action=send", "?action=send-backup"].includes(action)) return new Response(null, {status: 400});
   const ticket = req.headers.get("X-Dates-Ticket") ?? "";
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ticket)) return denied();
   const [recipient] = await db`update posting.dates_screenshot_recipient set setup_ticket=null, setup_until=null
-    where singleton and setup_ticket=${ticket}::uuid and setup_until>now() returning chat_id,last_request_id,last_photo_id`;
+    where singleton and setup_ticket=${ticket}::uuid and setup_until>now()
+    returning chat_id,last_request_id`;
   if (!recipient) return denied();
   const me = await telegram(token, "getMe");
   if (!me?.is_bot || me.username?.toLowerCase() !== datesBotName.toLowerCase()) {
     return Response.json({error: "WRONG_BOT"}, {status: 409});
   }
-  if (action === "?action=send") {
-    const result = await deliver(db, token, telegram, recipient.chat_id, recipient.last_request_id, ocrKey, false);
+  if (action === "?action=send" || action === "?action=send-backup") {
+    const result = await deliver(db, token, telegram, recipient.chat_id, recipient.last_request_id, false, action === "?action=send-backup");
     return Response.json(result);
-  }
-  if (action === "?action=send-ocr") {
-    if (!recipient.last_photo_id) return Response.json({error:"NO_PHOTO"}, {status:409});
-    return Response.json(await sendAnnouncement(ocrKey, recipient.chat_id, Number(recipient.last_photo_id), token, telegram));
   }
   const old = await telegram(token, "getWebhookInfo");
   if (old.url && old.url !== url) return Response.json({error: "DIFFERENT_WEBHOOK"}, {status: 409});
@@ -113,13 +102,13 @@ async function activate(req, db, token, telegram, url, ocrKey) {
   const [first] = await db`update posting.dates_screenshot_recipient set last_result='pending'
     where singleton and chat_id=${recipient.chat_id} and last_request_id=0 and last_photo_id is null
     and last_result in ('idle','render_failed','rejected','start_required') returning chat_id`;
-  const initial = first ? await deliver(db, token, telegram, first.chat_id, 0, ocrKey) : null;
+  const initial = first ? await deliver(db, token, telegram, first.chat_id, 0) : null;
   return Response.json({webhook: true, initial});
 }
 
-export async function handleScreenshots(req, db, token, telegram, url, ocrKey) {
+export async function handleScreenshots(req, db, token, telegram, url) {
   if (!token) return Response.json({error: "MISSING_DATES_TOKEN"}, {status: 503});
-  if (new URL(req.url).pathname.endsWith("/telegram/setup")) return activate(req, db, token, telegram, url, ocrKey);
+  if (new URL(req.url).pathname.endsWith("/telegram/setup")) return activate(req, db, token, telegram, url);
   const header = req.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
   if (!/^[0-9a-f]{64}$/.test(header) || !timingSafeEqual(Buffer.from(header), Buffer.from(webhookSecret(token)))) {
     return denied();
@@ -133,7 +122,7 @@ export async function handleScreenshots(req, db, token, telegram, url, ocrKey) {
     set last_request_id=${requestId},last_result='pending'
     where singleton and chat_id=${chatId} and last_request_id<${requestId} returning singleton`;
   if (claimed) {
-    const job = deliver(db, token, telegram, chatId, requestId, ocrKey).catch(() => console.error("Screenshot delivery interrupted"));
+    const job = deliver(db, token, telegram, chatId, requestId).catch(() => console.error("Screenshot delivery interrupted"));
     if (globalThis.EdgeRuntime?.waitUntil) globalThis.EdgeRuntime.waitUntil(job);
     else await job;
   }

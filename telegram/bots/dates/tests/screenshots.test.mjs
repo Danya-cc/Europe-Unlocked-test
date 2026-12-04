@@ -4,61 +4,106 @@ import test from "node:test";
 import { createRequire } from "node:module";
 import { handleScreenshots, screenshotCommand, sendScreenshot } from "../../../../supabase/functions/dates-bot/screenshots.mjs";
 import { captureVisaMetric, visaMetricPage } from "../../../../supabase/functions/dates-bot/visametric.mjs";
-import { recognizeAnnouncement, sendAnnouncement } from "../../../../supabase/functions/dates-bot/notice-ocr.mjs";
 const {PNG} = createRequire(new URL("../../../../supabase/functions/dates-bot/package.json", import.meta.url))("pngjs");
 
-// A 750 × 400 one-bit PNG, independent of the live site's text and verification image.
-const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAu4AAAGQAQAAAADZpthLAAAAPElEQVR4nO3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIBOBpRwAAGPFb8bAAAAAElFTkSuQmCC", "base64");
+function pageFixture(height = 1200, width = 900) {
+  const source = new PNG({width, height});
+  for (let y = 0; y < height; y++) {
+    const start = y * source.width * 4;
+    source.data.fill(Buffer.from([y % 251, 130, 133, 255]), start, start + source.width * 4);
+  }
+  return source;
+}
+const page = pageFixture();
+const png = PNG.sync.write(page);
 const asset = "https://iad.microlink.io/sample.png";
-const notice = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAcoAAAFQAQAAAAAXGgNUAAAAKklEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAECXBk1wAAHrTRFVAAAAAElFTkSuQmCC", "base64");
-const noticeAsset = "https://iad.microlink.io/notice.png";
 const update = (id, text = "/germany", from = 42) => ({update_id: id + 900,
   message: {message_id: id, text, from: {id: from}, chat: {type: "private", id: from}}});
 
-function renderer(bytes = png, noticeBytes = notice) {
-  return async (url, init) => {
-    if (String(url) === "https://api.ocr.space/parse/image") {
-      assert.equal(init.headers.apikey, "test-key");
-      assert.equal(init.body.get("language"), "rus");
-      assert.deepEqual(Buffer.from(await init.body.get("file").arrayBuffer()), notice);
-      return Response.json({OCRExitCode: 1, IsErroredOnProcessing: false,
-        ParsedResults: [{FileParseExitCode: 1, ParsedText: "Публичное объявление\r\n"}]});
-    }
-    assert.equal(init?.headers?.apikey, undefined);
-    if (url.href === noticeAsset) return new Response(noticeBytes, {headers: {"Content-Type": "image/png"}});
+function renderer(bytes = png) {
+  return async (url, options) => {
+    assert.equal(options?.method ?? "GET", "GET");
+    assert.equal(options?.body, undefined);
     if (url.href === asset) return new Response(bytes, {headers: {"Content-Type": "image/png"}});
     assert.equal(url.origin, "https://api.microlink.io");
     assert.equal(url.searchParams.get("force"), "true");
     assert.equal(url.searchParams.get("url"), visaMetricPage);
-    const element = url.searchParams.get("screenshot.element");
-    if (element.includes(" ul:")) {
-      assert.equal(url.searchParams.has("styles"), false);
-      assert.equal(url.searchParams.get("waitForSelector"), ".intro_bg .karsilama-metin ul");
-      return Response.json({status:"success",data:{url:visaMetricPage,screenshot:{type:"png",size:noticeBytes.length,url:noticeAsset}}});
-    }
-    assert.match(element, /mailConfirmCodeControl/);
-    assert.match(url.searchParams.get("styles"), /visibility: hidden/);
+    assert.equal(url.searchParams.get("screenshot.fullPage"), "true");
+    assert.equal(url.searchParams.get("screenshot.element"), null);
+    assert.equal(url.searchParams.get("styles"), null);
     return Response.json({status: "success", data: {url: visaMetricPage,
       screenshot: {type: "png", size: bytes.length, width: 900, height: 950, url: asset}}});
   };
 }
 
-test("the capture preserves the bottom 40% pixel for pixel at the original width", async () => {
-  const source = new PNG({width:750,height:673});
-  for (let y=0; y<source.height; y++) source.data.fill(y % 251, y*source.width*4, (y+1)*source.width*4);
+test("the bottom 40% crop loses its lowest 75% and preserves every retained pixel", async () => {
+  const source = pageFixture(1673, 920);
+  source.data.writeUInt32BE(0xff00ffff, (1100 * source.width + 220) * 4);
+  source.data.writeUInt32BE(0xff00ffff, (1150 * source.width + 404) * 4);
   const result = await captureVisaMetric(renderer(PNG.sync.write(source)));
   assert.equal(result.type, "image/png");
   const cropped = PNG.sync.read(Buffer.from(await result.arrayBuffer()));
   assert.equal(cropped.width, source.width);
-  assert.equal(cropped.height, 269);
-  assert.deepEqual(cropped.data, source.data.subarray(404*source.width*4));
+  assert.equal(cropped.height, 167);
+  assert.deepEqual(cropped.data, source.data.subarray(1004 * source.width * 4, 1171 * source.width * 4));
 });
 
-test("the capture rejects a viewport or truncated PNG", async () => {
-  const viewport = Buffer.from(png);
-  viewport.writeUInt32BE(900, 16);
-  await assert.rejects(captureVisaMetric(renderer(viewport)), /UNEXPECTED_FRAME/);
+test("the full-page PNG can exclude the scrollbar from its width", async () => {
+  const source = pageFixture(1002, 885);
+  const result = await captureVisaMetric(renderer(PNG.sync.write(source)));
+  const cropped = PNG.sync.read(Buffer.from(await result.arrayBuffer()));
+  assert.equal(cropped.width, 885);
+  assert.equal(cropped.height, 100);
+  assert.deepEqual(cropped.data, source.data.subarray(601 * source.width * 4, 701 * source.width * 4));
+});
+
+test("a page that fits the viewport is valid, undersized and oversized frames are rejected", async () => {
+  const result = await captureVisaMetric(renderer(PNG.sync.write(pageFixture(950))));
+  assert.equal(PNG.sync.read(Buffer.from(await result.arrayBuffer())).height, 95);
+  for (const [width, height] of [[200, 1200], [900, 40], [900, 100_000]]) {
+    const frame = Buffer.from(png);
+    frame.writeUInt32BE(width, 16);
+    frame.writeUInt32BE(height, 20);
+    await assert.rejects(captureVisaMetric(renderer(frame)), /UNEXPECTED_FRAME/);
+  }
   await assert.rejects(captureVisaMetric(renderer(png.subarray(0, 40))), /INVALID_IMAGE/);
+});
+
+test("Microlink outage switches once to Browserless for the shared crop", async () => {
+  for (const failure of [429, 503, "timeout"]) {
+    const hosts = [];
+    const read = async (url, init) => {
+      hosts.push(url.hostname);
+      if (hosts.length === 1) {
+        assert.equal(url.searchParams.has("token"), false);
+        if (failure === "timeout") throw new DOMException("timeout", "TimeoutError");
+        return new Response(null, {status: failure});
+      }
+      assert.equal(url.searchParams.get("token"), "test-token");
+      assert.equal(init.method, "POST");
+      assert.equal(init.headers["Content-Type"], "application/json");
+      const body = JSON.parse(init.body);
+      assert.equal(body.url, visaMetricPage);
+      assert.deepEqual(body.options, {type: "png", fullPage: true});
+      assert.equal(body.addStyleTag, undefined);
+      assert.equal(body.selector, undefined);
+      return new Response(png, {headers: {"content-type": "image/png"}});
+    };
+    const bytes = await (await captureVisaMetric(read, "test-token")).arrayBuffer();
+    const cropped = PNG.sync.read(Buffer.from(bytes));
+    assert.equal(cropped.height, 120);
+    assert.deepEqual(cropped.data, page.data.subarray(720 * page.width * 4, 840 * page.width * 4));
+    assert.deepEqual(hosts, ["api.microlink.io", "production-sfo.browserless.io"]);
+  }
+});
+
+test("no provider switch on an explicit origin denial", async () => {
+  let calls = 0;
+  await assert.rejects(captureVisaMetric(async () => {
+    calls++;
+    return Response.json({statusCode:403});
+  }, "test-token"), /SOURCE_HTTP_403/);
+  assert.equal(calls, 1);
 });
 
 test("link and command work in private chats and ignore groups, bots and different commands", () => {
@@ -82,10 +127,10 @@ test("a private command uploads once on Telegram retries and a new command takes
   const header = createHmac("sha256", token).update("Europe Unlocked/dates-bot/telegram/v1").digest("hex");
   const request = (msg, secret = header) => new Request(url, {method: "POST",
     headers: {"X-Telegram-Bot-Api-Secret-Token": secret}, body: JSON.stringify(msg)});
+  const telegramMethods = [];
   const fetchMock = t.mock.method(globalThis, "fetch", renderer());
   let latest = 0;
   let sent = 0;
-  let ocrReplies = 0;
   const db = async (parts, ...values) => {
     if (parts.join("?").includes("last_request_id<?")) {
       assert.match(parts.join("?"), /chat_id=\? and last_request_id<\?/);
@@ -95,26 +140,23 @@ test("a private command uploads once on Telegram retries and a new command takes
       return [{singleton: true}];
     }
     assert.match(parts.join("?"), /set last_result='sent'/);
+    assert.equal(values.some(value => Buffer.isBuffer(value)), false);
     return [];
   };
   const telegram = async (_, method, form) => {
-    if (method === "sendMessage") {
-      assert.equal(form.chat_id, 42);
-      assert.equal(form.reply_parameters.message_id, sent);
-      assert.equal(form.text, "Текст объявления · OCR.Space\n\nПубличное объявление");
-      ocrReplies++;
-      return {message_id: 100+ocrReplies, chat:{type:"private",id:42}};
-    }
+    telegramMethods.push(method);
     assert.equal(method, "sendPhoto");
     assert.equal(form.get("chat_id"), "42");
     assert.equal(form.get("photo").type, "image/png");
-    const cropped = PNG.sync.read(Buffer.from(await form.get("photo").arrayBuffer()));
-    assert.equal(cropped.width, 750);
-    assert.equal(cropped.height, 160);
-    assert.match(form.get("caption"), /мск/);
-    return {message_id: ++sent, chat: {type: "private", id: 42}, photo: [{file_id: "test"}]};
+    assert.deepEqual([...form.keys()].sort(), ["chat_id", "photo"]);
+    const bytes = Buffer.from(await form.get("photo").arrayBuffer());
+    const cropped = PNG.sync.read(bytes);
+    assert.equal(cropped.width, page.width);
+    assert.equal(cropped.height, 120);
+    return {message_id: ++sent, chat: {type: "private", id: 42},
+      photo: [{file_id: "test", width: cropped.width, height: cropped.height}]};
   };
-  const handle = req => handleScreenshots(req, db, token, telegram, url, "test-key");
+  const handle = req => handleScreenshots(req, db, token, telegram, url);
   assert.equal((await handle(request(update(1), "wrong"))).status, 403);
   await handle(request(update(1, "Привет")));
   await handle(request(update(1, "/new")));
@@ -130,23 +172,14 @@ test("a private command uploads once on Telegram retries and a new command takes
   await handle(request(update(1, "/start germany")));
   await handle(request(update(3)));
   assert.equal(sent, 2);
-  assert.equal(ocrReplies, 2);
-  assert.equal(fetchMock.mock.callCount(), 10);
+  assert.deepEqual(telegramMethods, ["sendPhoto", "sendPhoto"]);
+  assert.equal(fetchMock.mock.callCount(), 4);
 });
 
-test("a full-form fallback cannot be sent to OCR, and provider failure is reported to the owner", async () => {
-  await assert.rejects(recognizeAnnouncement("test-key", renderer(png, png)), /UNEXPECTED_FRAME/);
-  let notified = false;
-  const telegram = async (_, method, data) => {
-    assert.equal(method, "sendMessage");
-    assert.equal(data.reply_parameters.message_id, 3);
-    assert.match(data.text, /Не удалось/);
-    notified = true;
-    return {message_id:4,chat:{id:42,type:"private"}};
-  };
-  const result = await sendAnnouncement("", 42, 3, "token", telegram);
-  assert.deepEqual(result, {status:"OCR_KEY_MISSING",messageId:4});
-  assert.ok(notified);
+test("an unknown setup action is rejected before accessing the database or Telegram", async () => {
+  const url = "https://example.test/functions/v1/dates-bot/telegram";
+  const request = new Request(url + "/setup?action=unknown", {method: "POST"});
+  assert.equal((await handleScreenshots(request, assert.fail, "test", assert.fail, url)).status, 400);
 });
 
 test("a blocked private chat or a mismatched receipt cannot confirm delivery", async () => {
