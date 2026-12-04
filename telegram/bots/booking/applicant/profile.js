@@ -38,7 +38,7 @@ get('profile').addEventListener('submit',async event=>{
   button.disabled=true;
   try {
     const values=Object.fromEntries(new FormData(get('profile')));
-    display(await request('/save',{index,values,consent:get('consent').checked}));
+    display(await request('/save',{index,values,formVersion:2,consent:get('consent').checked}));
     window.scrollTo(0,0);
   } catch(error){showError(error);} finally {button.disabled=false;}
 });

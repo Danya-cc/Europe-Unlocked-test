@@ -1,10 +1,10 @@
 // The route is authenticated by the bot. Only fields in this catalogue are accepted.
-const common = ['lastName','firstName','birthDate','passport','expiresOn','nationality','email','phone'];
+const common = ['lastName','firstName','russianName','sex','birthDate','passport','expiresOn','nationality','email','phone'];
 const byRoute = {
-  fr_vfs: ['sex','franceVisasReference'],
-  de_visametric: ['russianName','residenceCity','travelFrom','travelTo','serviceLevel','additionalPhone'],
-  it_vms: ['issuedOn','issuedBy','documentType','birthPlace','birthCountry','sex','travelFrom','travelTo','homeAddress','occupation','employer','accommodation','expenses','previousBiometrics','submitter','contractName','contractDocument'],
-  it_almaviva: ['russianName','travelFrom','destinationCity'],
+  fr_vfs: ['franceVisasReference'],
+  de_visametric: ['residenceCity','travelFrom','travelTo','serviceLevel','additionalPhone'],
+  it_vms: ['issuedOn','issuedBy','documentType','birthPlace','birthCountry','travelFrom','travelTo','homeAddress','occupation','employer','accommodation','expenses','previousBiometrics','submitter','contractName','contractDocument'],
+  it_almaviva: ['travelFrom','destinationCity'],
 };
 const definitions = {
   lastName:['Фамилия латиницей, как в загранпаспорте'],firstName:['Имя (имена) латиницей, как в загранпаспорте'],
@@ -28,7 +28,6 @@ const definitions = {
 };
 export function fieldsFor(route) {
   const optional = new Set(['franceVisasReference','employer','previousBiometrics','contractDocument','contractName','submitter','additionalPhone']);
-  if (route === 'it_almaviva') optional.add('expiresOn');
   if (!Object.hasOwn(byRoute,route)) throw new Error('Unknown route');
   return [...common,...byRoute[route]].map(key=>{
     const [label,type='text',options] = definitions[key];

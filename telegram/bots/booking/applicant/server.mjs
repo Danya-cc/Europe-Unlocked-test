@@ -24,50 +24,68 @@ function ownerOf(token, data, now) {
   if (!Number.isSafeInteger(user?.id) || user.id<=0 || user.is_bot) invalid();
   return String(user.id);
 }
-function storage(sql, secret) {
+export function applicantStorage(sql, secret) {
   const key=Buffer.from(secret || '', 'base64');
   if (key.length!==32 || key.toString('base64')!==secret) throw Error('Invalid profile encryption key');
   const tag=(...pieces)=>createHmac('sha256',key).update(JSON.stringify(pieces)).digest();
-  const aad=(form,index,owner)=>Buffer.from(JSON.stringify([1,form.request,form.route,index,owner]));
+  const aad=(form,index,owner,version)=>Buffer.from(JSON.stringify([version,form.request,form.route,index,owner]));
+  function decrypt(form,owner,row) {
+    const bytes=row.encrypted_data;
+    const dec=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
+    dec.setAAD(aad(form,row.applicant_no,owner,row.form_version));
+    dec.setAuthTag(bytes.subarray(12,28));
+    return Buffer.concat([dec.update(bytes.subarray(28)),dec.final()]);
+  }
+  // Only for the trusted booking worker. No HTTP route returns applicant data.
+  async function readForBooking({request,route,people},ownerId) {
+    const form={request:String(request),route,people};
+    const owner=String(ownerId);
+    const rows=await sql`select applicant_no,form_version,encrypted_data from applicant_intake.forms
+      where request_id=${form.request} and route=${form.route} and owner_tag=${tag('owner',owner)}
+      and form_version=2 order by applicant_no`;
+    if (!rows.length || rows.length!==form.people || rows.some((row,i)=>row.applicant_no!==i+1))
+      reject(409,'Нужны заполненные анкеты и разрешение на запись от всех участников.');
+    return rows.map(row=>JSON.parse(decrypt(form,owner,row).toString('utf8')));
+  }
   async function progress(form, owner) {
-    const [row]=await sql`select count(*)::int as count from applicant_intake.forms where request_id=${form.request} and owner_tag=${tag('owner',owner)}`;
+    const [row]=await sql`select count(*)::int as count from applicant_intake.forms where request_id=${form.request} and route=${form.route} and owner_tag=${tag('owner',owner)} and form_version=2`;
     return row.count;
   }
   async function save(form,owner,index,values) {
     if (!Number.isInteger(index) || index<1 || index>form.people) reject(400,'Проверьте номер участника.');
     return sql.begin(async tx=>{
       await tx`select pg_advisory_xact_lock(${form.request}::bigint)`;
-      const [old]=await tx`select encrypted_data,owner_tag from applicant_intake.forms where request_id=${form.request} and applicant_no=${index}`;
+      const [old]=await tx`select applicant_no,route,form_version,encrypted_data,owner_tag from applicant_intake.forms where request_id=${form.request} and applicant_no=${index}`;
       const clear=Buffer.from(JSON.stringify(values));
-      if (old) {
-        if (!old.owner_tag.equals(tag('owner',owner))) reject(403,'Нет доступа к заявке.');
-        const bytes=old.encrypted_data;
-        const dec=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
-        dec.setAAD(aad(form,index,owner)); dec.setAuthTag(bytes.subarray(12,28));
-        const prior=Buffer.concat([dec.update(bytes.subarray(28)),dec.final()]);
+      if (old && (!old.owner_tag.equals(tag('owner',owner)) || old.route!==form.route)) reject(403,'Нет доступа к заявке.');
+      if (old?.form_version===2) {
+        const prior=decrypt(form,owner,old);
         if (!prior.equals(clear)) reject(409,'Для этого участника уже сохранена другая анкета. Откройте заявку заново.');
         return;
       }
-      const [row]=await tx`select count(*)::int as count from applicant_intake.forms where request_id=${form.request} and owner_tag=${tag('owner',owner)}`;
+      const [row]=await tx`select count(*)::int as count from applicant_intake.forms where request_id=${form.request} and route=${form.route} and owner_tag=${tag('owner',owner)} and form_version=2`;
       if (index!==row.count+1) reject(409,'Обновите форму и заполните участников по очереди.');
       const iv=randomBytes(12);
       const cipher=createCipheriv('aes-256-gcm',key,iv);
-      cipher.setAAD(aad(form,index,owner));
+      cipher.setAAD(aad(form,index,owner,2));
       const data=Buffer.concat([cipher.update(clear),cipher.final()]);
       try {
-        await tx`insert into applicant_intake.forms(request_id,applicant_no,route,owner_tag,passport_tag,encrypted_data)
-          values (${form.request},${index},${form.route},${tag('owner',owner)},${tag('passport',form.request,values.passport)},${Buffer.concat([iv,cipher.getAuthTag(),data])})`;
+        await tx`insert into applicant_intake.forms(request_id,applicant_no,route,owner_tag,passport_tag,form_version,encrypted_data)
+          values (${form.request},${index},${form.route},${tag('owner',owner)},${tag('passport',form.request,values.passport)},2,${Buffer.concat([iv,cipher.getAuthTag(),data])})
+          on conflict (request_id,applicant_no) do update set form_version=2, consent_at=now(),
+          encrypted_data=excluded.encrypted_data,passport_tag=excluded.passport_tag
+          where applicant_intake.forms.form_version=1`;
       } catch(error) {
         if (error.code==='23505') reject(409,'Этот паспорт уже указан в заявке.');
         throw error;
       }
     });
   }
-  return {progress,save};
+  return {progress,save,readForBooking};
 }
 export function applicantServer({sql,botToken,encryptionKey,now=Date.now}) {
   if (!botToken) throw Error('Missing bot token');
-  const db=storage(sql,encryptionKey);
+  const db=applicantStorage(sql,encryptionKey);
   return createServer(async (req,res)=>{
     const path=(req.url || '').split('?')[0];
     res.setHeader('Cache-Control','no-store');
@@ -97,6 +115,7 @@ export function applicantServer({sql,botToken,encryptionKey,now=Date.now}) {
       const form=verifyForm(botToken,owner,body?.grant,now());
       if (!form) reject(403,'Ссылка устарела. Откройте анкету через «Мои заявки».');
       if (path==='/save') {
+        if (body.formVersion!==2) reject(409,'Обновите анкету и ознакомьтесь с условиями автоматической записи.');
         if (body.consent!==true) reject(400,'Подтвердите сохранение анкеты.');
         await db.save(form,owner,body.index,validate(form.route,body.values,new Date(now())));
       }

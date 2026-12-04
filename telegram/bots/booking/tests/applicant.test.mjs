@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {randomBytes,createHmac} from 'node:crypto';
 import {temporaryPostgres} from './store-postgres.mjs';
-import {applicantServer} from '../applicant/server.mjs';
+import {applicantServer,applicantStorage} from '../applicant/server.mjs';
 import {fieldsFor,validate} from '../applicant/fields.mjs';
 import {formButton} from '../../../../supabase/functions/booking-telegram/launch.mjs';
 import {handleUpdate} from '../../../../supabase/functions/booking-telegram/flow.mjs';
@@ -17,13 +17,14 @@ function auth(id) {
   const hash=createHmac('sha256',secret).update([...params].map(([k,v])=>k+'='+v).join('\n')).digest('hex');
   params.set('hash',hash);return params.toString();
 }
-const common={firstName:'TEST',lastName:'PERSON',birthDate:'2000-02-01',passport:'01 2345678',nationality:'Россия',expiresOn:'2090-01-01',email:'sample@example.com',phone:'+79990000000'};
+const encryptionKey=randomBytes(32).toString('base64');
+const common={sex:'F',firstName:'TEST',lastName:'PERSON',birthDate:'2000-02-01',passport:'01 2345678',nationality:'Россия',expiresOn:'2090-01-01',email:'sample@example.com',phone:'+79990000000'};
 const values={...common,russianName:'Тест Тест',travelFrom:'2080-01-01',travelTo:'2080-01-10',residenceCity:'Москва',serviceLevel:'STANDARD'};
 before(async()=>{
   cluster=await temporaryPostgres();
   for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../applicant/schema.sql'])
     await cluster.sql.unsafe(await readFile(new URL(path,import.meta.url),'utf8'));
-  server=applicantServer({sql:cluster.sql,botToken:token,encryptionKey:randomBytes(32).toString('base64')});
+  server=applicantServer({sql:cluster.sql,botToken:token,encryptionKey});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   base='http://127.0.0.1:'+server.address().port;
 });
@@ -40,26 +41,40 @@ test('real Telegram flow to private form, group, retries, encrypted rows and acc
   assert.equal((await post('/form',{grant:grant.replace('de_visametric','it_almaviva')})).status,403);
   const data=await (await post('/form',{})).json();
   assert.equal(data.saved,0);assert.equal(data.people,2);
-  const body={index:1,consent:true,values};
+  const body={index:1,consent:true,formVersion:2,values};
+  const db=applicantStorage(cluster.sql,encryptionKey);
+  const form={request:data.request,route:'de_visametric',people:2};
+  assert.equal((await post('/save',{...body,formVersion:1})).status,409);
   assert.equal((await post('/save',{...body,consent:false})).status,400);
   assert.equal((await post('/save',{...body,index:2})).status,409);
   const results=await Promise.all([post('/save',body),post('/save',body)]);
   assert.deepEqual(results.map(r=>r.status),[200,200]);
+  await assert.rejects(db.readForBooking(form,owner),{status:409});
   assert.equal((await post('/save',{...body,index:2})).status,409);
   assert.equal((await post('/save',{...body,index:2,values:{...values,passport:'01 2345679'}})).status,200);
   assert.equal((await (await post('/form',{})).json()).saved,2);
   const rows=await cluster.sql`select encrypted_data from applicant_intake.forms`;
   assert.equal(rows.length,2);
+  const applicants=await db.readForBooking(form,owner);
+  assert.deepEqual(applicants[0],{...values,passport:'012345678'});
+  assert.equal(applicants[1].passport,'012345679');
+  await assert.rejects(db.readForBooking(form,owner+1),{status:409});
+  await assert.rejects(db.readForBooking({...form,route:'fr_vfs'},owner),{status:409});
   for (const row of rows) assert.equal(row.encrypted_data.includes(Buffer.from('012345678')),false);
   assert.ok((await send('/status')).reply_markup.inline_keyboard.length);
 });
-test('provider fields and invalid dates, optional Almaviva expiry, no credential fields',()=>{
+test('provider fields and invalid dates, shared booking identity, no credential fields',()=>{
   for(const route of ['fr_vfs','de_visametric','it_vms','it_almaviva']){
-    const keys=fieldsFor(route).map(field=>field.key);
+    const fields=fieldsFor(route);
+    const keys=fields.map(field=>field.key);
+    for(const key of ['russianName','firstName','lastName','passport','expiresOn','sex','birthDate','nationality','phone','email']){
+      assert.equal(fields.filter(field=>field.key===key && field.required).length,1);
+    }
     assert.ok(keys.includes('passport'));assert.ok(!keys.includes('password'));
   }
-  const form={...common,russianName:'Тест',destinationCity:'Рим',travelFrom:'2080-01-01',expiresOn:''};
+  const form={...common,russianName:'Тест',destinationCity:'Рим',travelFrom:'2080-01-01'};
   assert.equal(validate('it_almaviva',form).passport,'012345678');
+  assert.throws(()=>validate('it_almaviva',{...form,expiresOn:''}));
   assert.throws(()=>validate('it_almaviva',{...form,birthDate:'1999-02-29'}));
   assert.throws(()=>validate('de_visametric',{...values,passport:'12345'}));
   assert.throws(()=>validate('de_visametric',{...values,expiresOn:''}));
