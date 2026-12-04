@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import test from "node:test";
 import { createRequire } from "node:module";
-import { handleScreenshots, screenshotCommand, sendScreenshot } from "../../../../supabase/functions/dates-bot/screenshots.mjs";
-import { captureVisaMetric, visaMetricPage } from "../../../../supabase/functions/dates-bot/visametric.mjs";
+import { handleScreenshots, screenshotCommand, sendScreenshot } from "../../../../supabase/functions/dates-bot/screenshots.js";
+import { captureVisaMetric, visaMetricPage } from "../../../../supabase/functions/dates-bot/page.js";
 const {PNG} = createRequire(new URL("../../../../supabase/functions/dates-bot/package.json", import.meta.url))("pngjs");
 
 function pageFixture(height = 1200, width = 900) {

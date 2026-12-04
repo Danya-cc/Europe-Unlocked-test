@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectMoscow } from "../../../../supabase/functions/dates-bot/leaf.mjs";
-import { franceCategory, matchingPost, radarPosts } from "../../../../supabase/functions/dates-bot/france-audit.mjs";
-import { franceRoutes, vmsUpdate, vmsCard } from "../../../../supabase/functions/dates-bot/vms-delivery.mjs";
+import { collectMoscow } from "../../../../supabase/functions/dates-bot/leaf.js";
+import { franceCategory, matchingPost, radarPosts } from "../../../../supabase/functions/dates-bot/france-audit.js";
+import { franceRoutes, vmsUpdate, vmsCard } from "../../../../supabase/functions/dates-bot/vms-delivery.js";
 
 test("Moscow short-stay and Prime Time drafts remain separate when long stay is also open", async () => {
   const now = Date.parse("2026-12-02T10:00:00Z");

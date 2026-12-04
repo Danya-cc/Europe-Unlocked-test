@@ -1,10 +1,10 @@
 import postgres from "npm:postgres@3.4.7";
 import { createHash } from "node:crypto";
-import { handleChecks } from "./checks.mjs";
-import { collectMoscow } from "./leaf.mjs";
-import { deliverMoscow } from "./vms-delivery.mjs";
-import { compareFrance } from "./france-audit.mjs";
-import { datesBotName, handleScreenshots } from "./screenshots.mjs";
+import { handleChecks } from "./checks.js";
+import { collectMoscow } from "./leaf.js";
+import { deliverMoscow } from "./vms-delivery.js";
+import { compareFrance } from "./france-audit.js";
+import { datesBotName, handleScreenshots } from "./screenshots.js";
 
 const BOT_ENABLED = true;
 const db = postgres(Deno.env.get("SUPABASE_DB_URL")!, {max: 1, prepare: false});

@@ -1,4 +1,4 @@
-import { instant, normalize, addedSlots, renderCards } from "./cards.mjs";
+import { instant, normalize, addedSlots, renderCards } from "./cards.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 
 export async function handleChecks(req, db, serviceKey, preview) {

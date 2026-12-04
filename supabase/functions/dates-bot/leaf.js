@@ -1,5 +1,5 @@
-import { normalize, renderCards } from "./cards.mjs";
-import { franceCategory } from "./france-audit.mjs";
+import { normalize, renderCards } from "./cards.js";
+import { franceCategory } from "./france-audit.js";
 
 const origin = "https://www.leafvisa.io";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;

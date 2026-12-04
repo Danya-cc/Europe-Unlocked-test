@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {normalize,renderCards,addedSlots,instant} from "../../../../supabase/functions/dates-bot/cards.mjs";
+import {normalize,renderCards,addedSlots,instant} from "../../../../supabase/functions/dates-bot/cards.js";
 const stamp = instant("2026-11-30T06:42:00Z");
 const first = {country:"FR",flag:"🇫🇷",destination:"во Францию",name:"Казань",location:"в Казани",
   operator:"Оператор",category:"Краткосрочная виза",url:"https://example.org/booking",

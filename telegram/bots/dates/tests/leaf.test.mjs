@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectMoscow } from "../../../../supabase/functions/dates-bot/leaf.mjs";
-import { almavivaRoutes, vmsUpdate, vmsCard } from "../../../../supabase/functions/dates-bot/vms-delivery.mjs";
+import { collectMoscow } from "../../../../supabase/functions/dates-bot/leaf.js";
+import { almavivaRoutes, vmsUpdate, vmsCard } from "../../../../supabase/functions/dates-bot/vms-delivery.js";
 
 const now = Date.parse("2026-12-02T11:00:00Z");
 const row = {uuid:"69ae297f-e215-4b52-81d8-5062254eb02c",providerName:"Альмавива",city:"Москва",category:"Tourism - C · Premium",phase:"live"};

@@ -1,6 +1,6 @@
-import { addedSlots } from "./cards.mjs";
-import { almavivaCategories } from "./leaf.mjs";
-import { franceCategory } from "./france-audit.mjs";
+import { addedSlots } from "./cards.js";
+import { almavivaCategories } from "./leaf.js";
+import { franceCategory } from "./france-audit.js";
 
 const chatId = "-1005899788768";
 const topicId = 6;

@@ -18,6 +18,8 @@ order by provider;
 
 ## Личный скриншот VisaMetric
 
+Обработчики личных скриншотов в этой копии основаны на версии 49. Модули сбора и публикации дат соответствуют версии 69 в Supabase.
+
 Основной сервис захвата — Microlink. Для резерва добавьте API-токен Browserless в секреты Edge Functions под именем `BROWSERLESS_API_TOKEN`. При исчерпании квоты Microlink, сетевом тайм-ауте или ошибке сервера бот однократно вызывает Browserless для того же фрагмента страницы. [API скриншотов Browserless](https://docs.browserless.io/rest-apis/screenshot-api)
 
 Команда `/germany` в личном чате присылает одно фото без подписи. Бот берёт нижние 40% снимка главной страницы записи VisaMetric во всю ширину и срезает нижние 75% этого фрагмента. Команда доступна получателю из `posting.dates_screenshot_recipient`. [Открыть бота в Telegram](https://t.me/Europe_Unlocked_Dates_bot?start=germany)
@@ -53,7 +55,7 @@ select cron.schedule('dates-moscow-source-previews', '*/5 * * * *',
 | Где искать | Что там находится |
 | --- | --- |
 | [Функция бота в Supabase](../../../supabase/functions/dates-bot/index.ts) | Подключение к Telegram и обработка запросов |
-| [Шаблоны карточек](../../../supabase/functions/dates-bot/cards.mjs) | Группировка по стране, городу и типу записи, местное время приёма и кнопка записи |
-| [Обработка проверок](../../../supabase/functions/dates-bot/checks.mjs) | Предпросмотр, сравнение с предыдущей проверкой и сохранение новых карточек |
+| [Шаблоны карточек](../../../supabase/functions/dates-bot/cards.js) | Группировка по стране, городу и типу записи, местное время приёма и кнопка записи |
+| [Обработка проверок](../../../supabase/functions/dates-bot/checks.js) | Предпросмотр, сравнение с предыдущей проверкой и сохранение новых карточек |
 | [Каталог стран и городов](../../../supabase/migrations/20261130152313_dates_catalog_and_cards.sql) | Франция, Германия и Италия, восемь городов подачи и статус каждой пары |
 | [Тесты карточек](tests/cards.test.mjs) | Примеры для одного и нескольких городов |

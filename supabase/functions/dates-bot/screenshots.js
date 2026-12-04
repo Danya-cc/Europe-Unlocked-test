@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { captureVisaMetric } from "./visametric.mjs";
+import { captureVisaMetric } from "./page.js";
 
 export const datesBotName = "Europe_Unlocked_Dates_bot";
 const ok = () => new Response(null, {status: 200});

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { vmsCard } from "../../../../supabase/functions/dates-bot/vms-delivery.mjs";
+import { vmsCard } from "../../../../supabase/functions/dates-bot/vms-delivery.js";
 
 const observed = new Date("2026-12-02T13:05:00Z");
 
