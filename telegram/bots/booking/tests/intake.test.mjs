@@ -10,11 +10,27 @@ before(async () => {
   sql = cluster.sql;
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261201000200_booking_intake.sql', import.meta.url), 'utf8'));
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261204000100_intake_routes.sql', import.meta.url), 'utf8'));
+  await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql', import.meta.url), 'utf8'));
 });
 after(async () => { await cluster?.close(); });
 
 const message = (owner, id, text) => ({ message_id:id, from:{ id:owner }, chat:{ type:'private', id:owner }, text });
 const send = (owner,id,text) => handleUpdate(sql,message(owner,id,text),id);
+test('all French centres and a comma-separated selection survive saving and status', async () => {
+  for (const [owner, selection] of [[710, 'Все города'], [711, 'Омск, Уфа']]) {
+    let id = 0;
+    const reply = text => send(owner, ++id, text);
+    const menu = await reply('/new');
+    const cityRows = menu.reply_markup.keyboard.slice(0,-2);
+    assert.equal(new Set(cityRows.flat()).size,18);
+    assert.ok(cityRows.every(row => row.length === 2));
+    await reply(selection);
+    for (const text of ['01.05.2090','02.05.2090','Любое время','1']) await reply(text);
+    const status = await reply('/status');
+    const expected = selection === 'Все города' ? cityRows.flat() : ['Омск','Уфа'];
+    assert.ok(status.text.includes(expected.join(', ')));
+  }
+});
 test('personal start and keyboard create a group, keep it private, and replay safely', async () => {
   const owner = 101;
   const start = await send(owner,1,'/start ref');

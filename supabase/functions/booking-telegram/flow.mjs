@@ -4,8 +4,28 @@ const cities = {
   moscow: { name: 'Москва', zone: 'Europe/Moscow' },
   spb: { name: 'Санкт-Петербург', zone: 'Europe/Moscow' },
   ekb: { name: 'Екатеринбург', zone: 'Asia/Yekaterinburg' },
+  vladivostok: { name: 'Владивосток', zone: 'Asia/Vladivostok' },
+  irkutsk: { name: 'Иркутск', zone: 'Asia/Irkutsk' },
+  kazan: { name: 'Казань', zone: 'Europe/Moscow' },
+  kaliningrad: { name: 'Калининград', zone: 'Europe/Kaliningrad' },
+  krasnodar: { name: 'Краснодар', zone: 'Europe/Moscow' },
+  krasnoyarsk: { name: 'Красноярск', zone: 'Asia/Krasnoyarsk' },
+  nizhny_novgorod: { name: 'Нижний Новгород', zone: 'Europe/Moscow' },
+  novosibirsk: { name: 'Новосибирск', zone: 'Asia/Novosibirsk' },
+  omsk: { name: 'Омск', zone: 'Asia/Omsk' },
+  perm: { name: 'Пермь', zone: 'Asia/Yekaterinburg' },
+  rostov_on_don: { name: 'Ростов-на-Дону', zone: 'Europe/Moscow' },
+  samara: { name: 'Самара', zone: 'Europe/Samara' },
+  saratov: { name: 'Саратов', zone: 'Europe/Saratov' },
+  ufa: { name: 'Уфа', zone: 'Asia/Yekaterinburg' },
+  khabarovsk: { name: 'Хабаровск', zone: 'Asia/Vladivostok' },
 };
 const cityCodes = Object.keys(cities);
+const cityKeyboard = [];
+for (let i = 0; i < cityCodes.length; i += 2) {
+  cityKeyboard.push(cityCodes.slice(i, i + 2).map(code => cities[code].name));
+}
+cityKeyboard.push(['Все города']);
 const home = [['Новая заявка', 'Мои заявки']];
 const cancel = ['Отменить черновик'];
 const savingStatus = 'Заявка ожидает подключения календаря визового центра. Записи на приём пока нет.';
@@ -27,7 +47,7 @@ function prompt(draft, error = '') {
     hours: 'В какие часы вы можете прийти? Укажите диапазон, например 09:30-16:00. Время местное для каждого города.',
     people: 'Сколько человек должны попасть на один приём? Введите целое число. После этого заявка будет сохранена.',
   };
-  const choices = {city:[cityCodes.map(code=>cities[code].name),['Все города']], hours:[['Любое время']], people:[['1','2','3','4']]};
+  const choices = {city:cityKeyboard, hours:[['Любое время']], people:[['1','2','3','4']]};
   return answer(lead + questions[draft.step], [...(choices[draft.step] || []),cancel]);
 }
 function parseDate(text) {
