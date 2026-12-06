@@ -2,15 +2,14 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 
 export const routes = {
-  fr_vfs: 'Франция · VFS Global', de_visametric: 'Германия · VisaMetric',
-  it_vms: 'Италия · VMS', it_almaviva: 'Италия · Almaviva',
+  fr_vfs: 'Франция · VFS Global',
 };
 
 function signature(token, owner, payload) {
   return createHmac('sha256', token).update('booking-profile-v1\n' + owner + '\n' + payload).digest('hex');
 }
 export function formButton(config, owner, row, now = Date.now()) {
-  if (!config?.url || !config.token || !row.cities.includes('moscow') || !Object.hasOwn(routes,row.route)) return null;
+  if (!config?.url || !config.token || !Object.hasOwn(routes,row.route)) return null;
   const url = new URL(config.url);
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid profile origin');
   const payload = [row.id,row.route,row.people,Math.floor(now/1000)+3600].join('.');

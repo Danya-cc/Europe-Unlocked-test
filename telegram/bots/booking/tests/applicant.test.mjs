@@ -19,7 +19,7 @@ function auth(id) {
 }
 const encryptionKey=randomBytes(32).toString('base64');
 const common={sex:'F',firstName:'TEST',lastName:'PERSON',birthDate:'2000-02-01',passport:'01 2345678',nationality:'Россия',expiresOn:'2090-01-01',email:'sample@example.com',phone:'+79990000000'};
-const values={...common,russianName:'Тест Тест',travelFrom:'2080-01-01',travelTo:'2080-01-10',residenceCity:'Москва',serviceLevel:'STANDARD'};
+const values={...common,russianName:'Тест Тест',franceVisasReference:'FRA123456'};
 before(async()=>{
   cluster=await temporaryPostgres();
   for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../applicant/schema.sql'])
@@ -33,17 +33,17 @@ test('real Telegram flow to private form, group, retries, encrypted rows and acc
   let id=0;
   const send=text=>handleUpdate(cluster.sql,{message_id:++id,from:{id:owner},chat:{id:owner,type:'private'},text},id,{url:'https://forms.example.com/',token});
   let result;
-  for (const text of ['/new','Германия','01.01.2079','02.01.2079','Любое время','2']) result=await send(text);
+  for (const text of ['/new','Москва','01.01.2079','02.01.2079','Любое время','2']) result=await send(text);
   const grant=new URL(result.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
   const post=(path,body)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({grant,initData:auth(owner),...body})});
   assert.equal((await post('/form',{initData:auth(owner+1)})).status,403);
   assert.equal((await post('/form',{initData:'fake'})).status,401);
-  assert.equal((await post('/form',{grant:grant.replace('de_visametric','it_almaviva')})).status,403);
+  assert.equal((await post('/form',{grant:grant.replace('fr_vfs','it_almaviva')})).status,403);
   const data=await (await post('/form',{})).json();
   assert.equal(data.saved,0);assert.equal(data.people,2);
   const body={index:1,consent:true,formVersion:2,values};
   const db=applicantStorage(cluster.sql,encryptionKey);
-  const form={request:data.request,route:'de_visametric',people:2};
+  const form={request:data.request,route:'fr_vfs',people:2};
   assert.equal((await post('/save',{...body,formVersion:1})).status,409);
   assert.equal((await post('/save',{...body,consent:false})).status,400);
   assert.equal((await post('/save',{...body,index:2})).status,409);
@@ -59,7 +59,7 @@ test('real Telegram flow to private form, group, retries, encrypted rows and acc
   assert.deepEqual(applicants[0],{...values,passport:'012345678'});
   assert.equal(applicants[1].passport,'012345679');
   await assert.rejects(db.readForBooking(form,owner+1),{status:409});
-  await assert.rejects(db.readForBooking({...form,route:'fr_vfs'},owner),{status:409});
+  await assert.rejects(db.readForBooking({...form,route:'de_visametric'},owner),{status:409});
   for (const row of rows) assert.equal(row.encrypted_data.includes(Buffer.from('012345678')),false);
   assert.ok((await send('/status')).reply_markup.inline_keyboard.length);
 });
@@ -79,17 +79,21 @@ test('provider fields and invalid dates, shared booking identity, no credential 
   assert.throws(()=>validate('de_visametric',{...values,passport:'12345'}));
   assert.throws(()=>validate('de_visametric',{...values,expiresOn:''}));
 });
-test('legacy draft still completes, Italian routes use the selected jurisdiction',async()=>{
+test('legacy French drafts resume and discontinued routes cannot be submitted',async()=>{
   const db=cluster.sql;
-  for(const [uid,region,route] of [[401,'Москва или Московская область','it_vms'],[402,'Другой регион Московского округа','it_almaviva'],[403,null,'fr_vfs']]){
+  for(const [uid,draft] of [[401,{step:'region'}],[402,{step:'people',route:'de_visametric'}],[403,{step:'from',cities:['ekb']}]]) {
     let id=0;
     const send=text=>handleUpdate(db,{message_id:++id,from:{id:uid},chat:{type:'private',id:uid},text},id);
-    if(region){await send('/new');await send('Италия');await send(region);}
-    else await db`insert into booking_intake.dialogs(owner_id,draft) values (${uid},${db.json({step:'from',cities:['ekb']})})`;
+    await db`insert into booking_intake.dialogs(owner_id,draft) values (${uid},${db.json(draft)})`;
+    if(uid!==403){
+      assert.match((await send('1')).text,/В каком городе/);
+      await send('Екатеринбург');
+    }
     for(const t of ['01.01.2079','01.01.2079','Любое время','1']) await send(t);
-    const [record]=await db`select route,cities from booking_intake.requests where owner_id=${uid}`;
-    assert.equal(record.route,route);
-    assert.deepEqual([...record.cities],region?['moscow']:['ekb']);
+    const rows=await db`select route,cities from booking_intake.requests where owner_id=${uid}`;
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].route,'fr_vfs');
+    assert.deepEqual([...rows[0].cities],['ekb']);
   }
   assert.equal(formButton({},owner,{}),null);
 });

@@ -20,8 +20,10 @@ test('personal start and keyboard create a group, keep it private, and replay sa
   const start = await send(owner,1,'/start ref');
   assert.match(start.text,/Франци/);
   assert.ok(start.reply_markup.keyboard.flat().includes('Новая заявка'));
-  await send(owner,2,'Новая заявка');
-  await send(owner,3,'Франция');
+  const city = await send(owner,2,'Новая заявка');
+  assert.ok(city.reply_markup.keyboard.flat().includes('Екатеринбург'));
+  assert.doesNotMatch(JSON.stringify(city),/Германия|Италия/);
+  await send(owner,3,'Москва');
   assert.match((await send(owner,4,'31.02.2090')).text,/дат/iu);
   await send(owner,5,'01.05.2090');
   assert.match((await send(owner,6,'30.04.2090')).text,/раньше/);

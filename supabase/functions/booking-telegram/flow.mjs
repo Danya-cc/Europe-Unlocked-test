@@ -21,15 +21,13 @@ function answer(text, keyboard = home) {
 function prompt(draft, error = '') {
   const lead = error ? error + '\n\n' : '';
   const questions = {
-    country: 'Подача в Москве. Для какой страны нужна туристическая виза?',
-    region: 'К какому региону относится постоянная регистрация участников? Для разных консульских округов оформите отдельные заявки.',
-    city: 'В каком городе вам удобно подать документы? Выберите кнопку или напишите несколько городов через запятую.',
+    city: 'Франция · VFS Global. В каком городе вам удобно подать документы? Выберите кнопку или напишите несколько городов через запятую.',
     from: 'С какой даты вам удобно прийти? Введите дату в формате ДД.ММ.ГГГГ.',
     to: 'До какой даты включительно вам удобно прийти? Введите ДД.ММ.ГГГГ.',
     hours: 'В какие часы вы можете прийти? Укажите диапазон, например 09:30-16:00. Время местное для каждого города.',
     people: 'Сколько человек должны попасть на один приём? Введите целое число. После этого заявка будет сохранена.',
   };
-  const choices = {country:[['Франция','Германия','Италия']],region:[['Москва или Московская область'],['Петербургский консульский округ'],['Другой регион Московского округа']],city:[cityCodes.map(code=>cities[code].name),['Все города']], hours:[['Любое время']], people:[['1','2','3','4']]};
+  const choices = {city:[cityCodes.map(code=>cities[code].name),['Все города']], hours:[['Любое время']], people:[['1','2','3','4']]};
   return answer(lead + questions[draft.step], [...(choices[draft.step] || []),cancel]);
 }
 function parseDate(text) {
@@ -55,38 +53,35 @@ async function conversation(tx, owner, text, draft, config) {
     await tx`update booking_intake.dialogs set draft=${next ? tx.json(next) : null} where owner_id=${owner}`;
     return next ? prompt(next) : answer('Черновик отменён.');
   }
+  const newDraft = {step:'city',route:'fr_vfs'};
+  const obsolete = draft && (['country','region'].includes(draft.step) || (draft.route && draft.route !== 'fr_vfs'));
+  if (obsolete) {
+    await tx`update booking_intake.dialogs set draft=${null} where owner_id=${owner}`;
+    draft = null;
+    if (!['/status','Мои заявки','/cancel',cancel[0]].includes(text)) {
+      return saveDraft(newDraft);
+    }
+  }
   if (/^\/start(?:@europe_unlocked_bot)?(?:\s|$)/i.test(text)) {
     return draft ? prompt(draft,'Продолжим незавершённую заявку.') :
-      answer('Europe Unlocked · Подача в Москве\nФранция, Германия и Италия. Создайте заявку на удобные даты. Паспортные данные в чат не присылайте.');
+      answer('Europe Unlocked · Виза во Францию\nПодача через VFS Global. Создайте заявку на удобные даты. Паспортные данные в чат не присылайте.');
   }
   if (text === 'Мои заявки' || text === '/status') {
     const rows = await tx`select id,cities,route,date_from::text as first,date_to::text as last,
       to_char(time_from,'HH24:MI') as start,to_char(time_to,'HH24:MI') as "end",people
-      from booking_intake.requests where owner_id=${owner} order by id desc limit 10`;
+      from booking_intake.requests where owner_id=${owner} and route='fr_vfs' order by id desc limit 10`;
     const body = rows.length ? 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row)).join('\n\n') + '\n\n' + savingStatus : 'Сохранённых заявок пока нет.';
     return draft ? prompt(draft,body) : withForms(answer(body),config,owner,rows);
   }
   if (text === cancel[0] || text === '/cancel') return draft ? saveDraft(null) : answer('Открытого черновика нет.');
-  if (text === 'Новая заявка' || text === '/new') return draft ? prompt(draft) : saveDraft({step:'country',cities:['moscow']});
+  if (text === 'Новая заявка' || text === '/new') return draft ? prompt(draft) : saveDraft(newDraft);
   if (!draft) return answer('Выберите «Новая заявка» или «Мои заявки».');
   switch (draft.step) {
-    case 'country': {
-      if (text === 'Италия') return saveDraft({...draft,step:'region'});
-      const route = {'Франция':'fr_vfs','Германия':'de_visametric'}[text];
-      if (!Object.hasOwn(routes,route)) return prompt(draft,'Выберите страну кнопкой.');
-      return saveDraft({...draft,route,step:'from'});
-    }
-    case 'region': {
-      if (text === 'Петербургский консульский округ') return prompt(draft,'Для вашего округа предусмотрена подача вне московского маршрута. Отмените черновик, если регион выбран верно.');
-      const route = {'Москва или Московская область':'it_vms','Другой регион Московского округа':'it_almaviva'}[text];
-      if (!Object.hasOwn(routes,route)) return prompt(draft,'Выберите регион регистрации.');
-      return saveDraft({...draft,route,step:'from'});
-    }
     case 'city': {
       const codes = text === 'Все города' ? cityCodes : text.split(',').map(name=>
         cityCodes.find(code=>cities[code].name.toLowerCase() === name.trim().toLowerCase()));
       if (codes.includes(undefined)) return prompt(draft,'Выберите город из списка.');
-      return saveDraft({step:'from',cities:[...new Set(codes)]});
+      return saveDraft({...draft,step:'from',cities:[...new Set(codes)]});
     }
     case 'from': {
       const first = parseDate(text);
