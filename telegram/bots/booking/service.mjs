@@ -20,7 +20,7 @@ export function validDate(value) {
   const date = new Date(value + "T00:00:00Z");
   return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
-const validTime = value => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+export const validTime = value => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 const localTime = (date, city) => clocks.get(zones.get(city)).format(date);
 // Окно начинается в нулевую секунду указанной минуты.
 const earliestStart = (date, city) => localTime(new Date(Math.ceil(date.getTime() / 60_000) * 60_000), city);
@@ -57,7 +57,7 @@ function parseCriteria(form, current) {
     excludedDates: [...new Set(excludedDates)], mode, email: email.trim(), applicants: people };
 }
 
-const feedLifetime = 5 * 60_000;
+export const feedLifetime = 5 * 60_000;
 const recoveryDelay = 15 * 60_000;
 const slotTakenNote = "Центр сообщил, что место уже занято. Поиск продолжается.";
 
@@ -228,19 +228,24 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     });
   }
 
-  async function processSlot(owner, record, slot, checkedAt) {
-    const applicants = loadApplicants ? await loadApplicants(record) : record.criteria.applicants;
-    requireValue(Array.isArray(applicants) && applicants.length === (record.criteria.people ?? record.criteria.applicants.length),
-      "Проверьте заполненные анкеты всех участников.");
-    const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt, record);
+  async function processSlot(owner, record, slot, checkedAt, calendarSignal) {
+    const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt, record, calendarSignal);
+    const next = (status, note) => store.transition(owner, locked.id, locked.revision, "attempting", status, { checkedAt, note });
+    const unknown = () => next("uncertain", "Исход записи не подтверждён. Проверьте официальный кабинет перед любыми действиями.");
+    let applicants;
+    try {
+      applicants = loadApplicants ? await loadApplicants(record) : record.criteria.applicants;
+      requireValue(Array.isArray(applicants) && applicants.length === (record.criteria.people ?? record.criteria.applicants.length),
+        "Проверьте заполненные анкеты всех участников.");
+    } catch {
+      return next("searching", "Не удалось прочитать анкеты всей группы для подготовки записи.");
+    }
     const current = currentTime();
     if (!freshCheck(checkedAt, current) || !availableForBooking(record.criteria, slot, current)) {
       return store.transition(owner, record.id, locked.revision, "attempting", "searching", {
         slot: null, checkedAt, note: "Данные окна устарели. Ожидаем следующую проверку."
       });
     }
-    const next = (status, note) => store.transition(owner, locked.id, locked.revision, "attempting", status, { checkedAt, note });
-    const unknown = () => next("uncertain", "Исход записи не подтверждён. Проверьте официальный кабинет перед любыми действиями.");
     let result;
     try {
       const forProvider = loadApplicants ? { ...locked, criteria: { ...locked.criteria, applicants } } : locked;
@@ -287,17 +292,17 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     const snapshots = freshSnapshots(feed ?? [], criteria, current);
     const candidates = snapshots.flatMap(s => s.slots
       .filter(slot => slot?.city === s.city && availableForBooking(criteria, slot, current))
-      .map(slot => ({ slot: cleanSlot(slot), checkedAt: s.checkedAt })));
+      .map(slot => ({ slot: cleanSlot(slot), checkedAt: s.checkedAt, calendarSignal: s.calendarSignal })));
     candidates.sort((a, b) => a.slot.date.localeCompare(b.slot.date) || a.slot.time.localeCompare(b.slot.time) ||
       criteria.cities.indexOf(a.slot.city) - criteria.cities.indexOf(b.slot.city));
-    for (const { slot, checkedAt } of candidates) {
+    for (const { slot, checkedAt, calendarSignal } of candidates) {
       if (record.note === slotTakenNote && sameSlot(record.slot, slot) &&
           Date.parse(checkedAt) <= Date.parse(record.checkedAt)) continue;
       const canPrepare = criteria.intakeRequestId && typeof provider?.prepare === "function";
       const canBook = !criteria.intakeRequestId && criteria.mode === "auto" && typeof provider?.book === "function";
       if (record.status === "searching" && (canPrepare || canBook)) {
         try {
-          return await processSlot(owner, record, slot, checkedAt);
+          return await processSlot(owner, record, slot, checkedAt, calendarSignal);
         } catch (error) {
           if (error?.code === "SLOT_CAPACITY") continue;
           throw error;

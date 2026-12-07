@@ -128,7 +128,7 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
     });
   }
 
-  function claim(owner, id, revision, slot, checkedAt, previousCheck) {
+  function claim(owner, id, revision, slot, checkedAt, previousCheck, calendarSignal) {
     return mutate(owner, id, revision, "searching", "attempting", async (current, tx) => {
       editable(current);
       if (checkedAt != null) {
@@ -136,17 +136,41 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
         if (!Number.isSafeInteger(slot.places) || size < 1 || size > slot.places) {
           throw error(400, "В окне недостаточно подтверждённых мест для группы.");
         }
+        const capacityError = () => Object.assign(error(409, "Места из этой проверки уже распределены."), {code:"SLOT_CAPACITY"});
+        const requestId = current.criteria.intakeRequestId;
+        if (requestId && calendarSignal) {
+          const [active] = await tx`select option_id,test_only from booking_intake.france_calendar_signals
+            where id=${calendarSignal.signalId} and available and checked_at=${calendarSignal.checkedAt} for share`;
+          if (!active) throw error(409, "Календарь уже изменился.");
+          const closed = await tx`select 1 from booking_intake.france_calendar_signals
+            where id<>${calendarSignal.signalId} and test_only=${active.test_only} and option_id=${active.option_id}
+              and city=${slot.city} and visit_date=${slot.date} and visit_time=${slot.time} and checked_at>=${checkedAt}
+              and (not available or places<${size}) for share`;
+          if (closed.length) throw error(409, "Источник уже отозвал это время для группы.");
+          // A day hint and an exact-time signal can refer to the same visit. Share the hold across both.
+          const visit = JSON.stringify([active.test_only,active.option_id,slot.city,slot.date,slot.time]);
+          await tx`select pg_advisory_xact_lock(hashtextextended(${visit},7407))`;
+          const [held] = await tx`select coalesce(sum(r.people),0)::integer as places from booking_intake.france_slot_holds h
+            join booking_intake.requests r on r.id=h.request_id
+            join booking_private.applications a on a.owner_id='fr-intake:' || r.id::text and a.request_key='fr_vfs'
+            where h.city=${slot.city} and h.visit_date=${slot.date} and h.visit_time=${slot.time}
+              and r.visa_option_id=${active.option_id} and r.profiles_test_only=${active.test_only}
+              and (a.status in ('attempting','needs_action') or (a.status='uncertain' and a.document is null)
+                or (a.document is not null and a.updated_at >= ${calendarSignal.checkedAt}))`;
+          if (held.places + size > slot.places) throw capacityError();
+          await tx`insert into booking_intake.france_slot_holds (request_id,city,visit_date,visit_time)
+            values (${requestId},${slot.city},${slot.date},${slot.time}) on conflict (request_id) do update
+            set city=excluded.city,visit_date=excluded.visit_date,visit_time=excluded.visit_time`;
+        }
         const reserved = await tx`insert into booking_private.slot_usage as usage
           (city, category, appointment_date, appointment_time, checked_at, capacity, used_places)
-          values (${slot.city}, ${slot.category}, ${slot.date}, ${slot.time}, ${checkedAt}, ${slot.places}, ${size})
+          values (${slot.city}, ${slot.category}, ${slot.date}, ${slot.time}, ${calendarSignal?.checkedAt ?? checkedAt}, ${slot.places}, ${size})
           on conflict (city, category, appointment_date, appointment_time, checked_at) do update
           set used_places = usage.used_places + excluded.used_places
           where usage.capacity = excluded.capacity
-            and usage.used_places + excluded.used_places <= usage.capacity
+            and usage.used_places + excluded.used_places <= excluded.capacity
           returning used_places`;
-        if (!reserved.length) {
-          throw Object.assign(error(409, "Места из этой проверки уже распределены."), { code: "SLOT_CAPACITY" });
-        }
+        if (!reserved.length) throw capacityError();
       }
       return { slot, note: "", checkedAt: checkedAt ?? current.checkedAt };
     }, previousCheck);

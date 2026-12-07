@@ -54,7 +54,10 @@ function bookingProgress(row) {
   if (row.has_document) return row.booking_status === 'delivered'
     ? 'Запись подтверждена VFS. Документ отправлен в этот чат.' : 'Запись подтверждена VFS. Документ сохранён.';
   if (row.booking_status === 'attempting') return 'Подходящее время найдено. Готовим итоговую страницу VFS.';
-  if (row.booking_status === 'needs_action') return 'Заявка ждёт вашего нажатия. Проверьте дату, время и сборы на итоговой странице VFS. Последнюю кнопку нажимаете вы.';
+  if (row.booking_status === 'needs_action') {
+    const visit = row.slot_day && cities[row.slot_city] ? cities[row.slot_city].name + ', ' + readableDate(row.slot_day) + ' в ' + row.slot_time + ' по местному времени. ' : '';
+    return 'Заявка ждёт вашего нажатия. ' + visit + 'Проверьте данные и сборы на итоговой странице VFS. Последнюю кнопку нажимаете вы.';
+  }
   if (row.booking_status === 'uncertain') return 'Нужно сверить результат с VFS. Повторная отправка приостановлена.';
   if (row.booking_status === 'searching') return 'Идёт подбор подходящего времени. Визит ещё не подтверждён.';
   if (row.booking_status === 'expired') return 'Период поиска завершён.';
@@ -110,6 +113,14 @@ async function conversation(tx, owner, text, draft, config) {
           on a.owner_id='fr-intake:' || r.id::text and a.request_key='fr_vfs'
         where r.owner_id=${owner} and r.id=any(${tx.array(ready.map(row=>String(row.id)))}::bigint[])`;
       for (const row of ready) Object.assign(row, states.find(state => state.id === row.id));
+      const waiting = ready.filter(row => row.booking_status === 'needs_action');
+      if (waiting.length && (await tx`select to_regclass('booking_intake.france_slot_holds') is not null as installed`)[0].installed) {
+        const visits = await tx`select h.request_id as id, h.city as slot_city, h.visit_date::text as slot_day,
+          to_char(h.visit_time,'HH24:MI') as slot_time from booking_intake.france_slot_holds h
+          join booking_intake.requests r on r.id=h.request_id where r.owner_id=${owner}
+            and h.request_id=any(${tx.array(waiting.map(row=>String(row.id)))}::bigint[])`;
+        for (const row of waiting) Object.assign(row, visits.find(visit => visit.id === row.id));
+      }
     }
     let body = rows.length ? 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row)).join('\n\n') : 'Сохранённых заявок пока нет.';
     if (body.length > 3700) body = 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row,true)).join('\n\n');

@@ -9,7 +9,8 @@ import {formButton} from '../../../../supabase/functions/booking-telegram/launch
 import {handleUpdate} from '../../../../supabase/functions/booking-telegram/flow.mjs';
 import {profileHttp} from '../../../../supabase/functions/booking-profile/http.mjs';
 import {createProfileApi} from '../applicant/api.mjs';
-import {runIntake} from '../applicant/run.mjs';
+import {runIntake, watchIntake} from '../applicant/run.mjs';
+import {consumeCalendar, publishCalendarEvent} from '../applicant/calendar.mjs';
 import {PDFDocument} from 'pdf-lib';
 
 let cluster,server,base;
@@ -26,13 +27,19 @@ const common={sex:'F',firstName:'TEST',lastName:'PERSON',birthDate:'2000-02-01',
 const values={...common,russianName:'Тест Тест',franceVisasReference:'FRA123456'};
 before(async()=>{
   cluster=await temporaryPostgres();
-  for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql','../../../../supabase/migrations/20261207125056_france_visa_options.sql','../../../../supabase/migrations/20261207133109_applicant_profile_handoff.sql'])
+  for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql','../../../../supabase/migrations/20261207125056_france_visa_options.sql','../../../../supabase/migrations/20261207133109_applicant_profile_handoff.sql','../../../../supabase/migrations/20261207144257_france_calendar_signals.sql'])
     await cluster.sql.unsafe(await readFile(new URL(path,import.meta.url),'utf8'));
   server=applicantServer({sql:cluster.sql,botToken:token,encryptionKey,hosted:{testOnly:true}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   base='http://127.0.0.1:'+server.address().port;
 });
 after(async()=>{if(server)await new Promise(resolve=>server.close(resolve));await cluster?.close();});
+
+async function publishSlot({city,subcategory,date,time=null,places=null,checkedAt,testOnly=false,available=true}) {
+  const [option]=await cluster.sql`select category from booking_intake.france_visa_options where vfs_name=${subcategory}`;
+  return publishCalendarEvent(cluster.sql,testOnly?'sandbox':'live',{scope:'shared',route:'fr_vfs',appointmentType:'standard',
+    city,category:option.category,subcategory,date,time,places,checkedAt,available},new Date(checkedAt));
+}
 test('real Telegram flow to private form, group, retries, encrypted rows and access checks',async()=>{
   let id=0;
   const send=text=>handleUpdate(cluster.sql,{message_id:++id,from:{id:owner},chat:{id:owner,type:'private'},text},id,{url:'https://forms.example.com/',token});
@@ -118,7 +125,7 @@ test('intake prepares one matching slot, waits for personal submission and deliv
   const grant=new URL(last.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
   const body={grant,initData:auth(uid),formVersion:2,consent:true};
   const first=await profile('save',{...body,index:1,values:common});
-  const searches=[], calls=[], delivered=[];
+  const searches=[], calls=[], delivered=[], notices=[];
   let receipt=null, receiptChecks=0, submitCalls=0;
   const operator={environment:'live', async availableSlots(search,loadApplicants){
     searches.push(search);
@@ -148,10 +155,15 @@ test('intake prepares one matching slot, waits for personal submission and deliv
   const document=await PDFDocument.create();document.addPage().drawText('LOCAL TEST ONLY');
   const bytes=Buffer.from(await document.save());
   const options={sql:db,profileKey:encryptionKey,bookingKey:key,operator,now:()=>instant,
+    notifyReview:async(...args)=>{notices.push(args);},
     deliver:async(...args)=>{delivered.push(args);}};
   await assert.rejects(runIntake({...options,operator:{...operator,prepare:undefined}}),/оператор/);
   await runIntake(options);
   assert.equal(calls.length,0);
+  assert.equal(searches.length,0);
+  const hint={city:slot.city,subcategory:slot.subcategory,date:slot.date,checkedAt:'2081-01-01T02:59:00Z'};
+  await publishSlot(hint);
+  await runIntake(options);
   assert.equal(searches.length,0);
   const second=await profile('save',{...body,index:2,values:{...common,passport:'01 2345679'}});
   assert.equal(second.saved,2);
@@ -162,11 +174,22 @@ test('intake prepares one matching slot, waits for personal submission and deliv
   await runIntake(options);
   assert.equal(calls.length,0);
   const search=searches.find(s=>s.requestId===first.request);
-  assert.deepEqual([...search.cities],['perm','samara']);
+  assert.deepEqual([...search.cities],['perm']);
+  assert.equal(search.dateTo,slot.date);
   assert.equal(search.people,2);
   assert.equal(search.timeTo,'12:30');
   assert.doesNotMatch(JSON.stringify(search),/passport|example.com|applicants|owner_id/);
   offers=[slot,slot];
+  await runIntake(options);
+  assert.equal(searches.length,1);
+  assert.equal(calls.length,0);
+  await publishSlot({...slot,available:false,checkedAt:'2081-01-01T02:59:40Z'});
+  await publishSlot({...hint,checkedAt:'2081-01-01T02:59:45Z'});
+  offers=[{...slot,checkedAt:'2081-01-01T02:59:30Z'}];
+  await runIntake(options);
+  assert.equal(calls.length,0);
+  offers=[slot,slot];
+  await publishSlot({...hint,checkedAt:instant.toISOString()});
   await Promise.all([runIntake(options),runIntake(options)]);
   await runIntake(options);
   assert.equal(calls.length,1);
@@ -175,8 +198,9 @@ test('intake prepares one matching slot, waits for personal submission and deliv
   assert.equal(calls[0].applicants[0].phoneCountryCode,'7');
   assert.equal(calls[0].applicants[1].passport,'012345679');
   assert.equal(delivered.length,0);
+  assert.deepEqual(notices,[[String(uid),{requestId:first.request,city:'perm',date:slot.date,time:'12:30'}]]);
   assert.ok(receiptChecks>0);
-  assert.match((await send('/status')).text,/ждёт вашего нажатия/);
+  assert.match((await send('/status')).text,/ждёт вашего нажатия\. Пермь, 01\.01\.2081 в 12:30/);
   const searchCount=searches.length;
   const confirmed={status:'confirmed',requestId:first.request,slot,passports:['012345678','012345679'],reference:'TEST-ONLY-01',bytes};
   for (const change of [{requestId:'another-request'},{slot:{...slot,time:'12:00'}},
@@ -193,6 +217,7 @@ test('intake prepares one matching slot, waits for personal submission and deliv
   await runIntake(options);
   assert.equal(submitCalls,0);
   assert.equal(calls.length,1);
+  assert.equal(notices.length,1);
   assert.equal(searches.length,searchCount);
   assert.equal(delivered.length,1);
   assert.equal(delivered[0][0],String(uid));
@@ -213,6 +238,89 @@ test('hosted API accepts Pages preflight and rejects foreign origins and oversiz
   assert.equal((await serve(new Request(url,{method:'POST',headers,body:'a'.repeat(65537)}))).status,413);
   const ok=await serve(new Request(url,{method:'POST',headers,body:'{"id":"sample"}'}));
   assert.deepEqual(await ok.json(),{action:'form',id:'sample'});
+});
+
+test('one shared calendar signal wakes the worker, filters all ready requests and allocates each available place once', {timeout:15000}, async()=>{
+  const sql=cluster.sql, bookingKey=randomBytes(32).toString('base64');
+  const profile=createProfileApi({sql,botToken:token,encryptionKey,hosted:{testOnly:false}});
+  async function startRequest(uid,hours='10:00-11:00') {
+    let number=0, last;
+    for (const text of ['/new','Самара','Краткосрочная виза','Другие краткосрочные визы','01.01.2082','03.01.2082',hours,'1']) {
+      last=await handleUpdate(sql,{message_id:++number,from:{id:uid},chat:{id:uid,type:'private'},text},number,{url:'https://forms.example.com/',token});
+    }
+    const grant=new URL(last.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
+    return () => profile('save',{grant,initData:auth(uid),formVersion:2,consent:true,index:1,values:common});
+  }
+  const first=await (await startRequest(69001))();
+  const second=await (await startRequest(69002))();
+  await (await startRequest(69003,'12:00-13:00'))();
+  let preparations=0, lookups=0;
+  const notices=[];
+  const options={sql,bookingKey,profileKey:encryptionKey,now:()=>new Date('2082-01-01T02:04:00Z'),
+    operator:{environment:'live',prepare:async data=>{
+      preparations++;
+      return {status:'awaiting_user',requestId:data.requestId,slot:{...data.slot},passports:data.applicants.map(p=>p.passport)};
+    },readConfirmation:async()=>null,availableSlots:async search=>{
+      lookups++;
+      return [{...signal,route:'fr_vfs',appointmentType:'standard',category:search.category,checkedAt:'2082-01-01T02:01:30Z'}];
+    }},
+    deliver:async()=>assert.fail('A handoff is not a VFS confirmation'),
+    notifyReview:async(owner,details)=>{notices.push([owner,details]);}};
+  const signal={city:'samara',subcategory:'Другие краткосрочные визы',date:'2082-01-02',time:'10:30',places:1,checkedAt:'2082-01-01T02:00:00Z'};
+  await publishSlot({...signal,testOnly:true});
+  await publishSlot({...signal,city:'perm'});
+  await publishSlot({...signal,subcategory:'Другие долгосрочные визы'});
+  await publishSlot({...signal,checkedAt:'2082-01-01T01:54:00Z'});
+  await publishSlot({...signal,date:'2082-01-06'});
+  await runIntake(options);
+  assert.deepEqual(notices,[]);
+  assert.equal(await publishSlot(signal),true);
+  assert.equal(await publishSlot(signal),false);
+  await Promise.all([runIntake(options),runIntake(options)]);
+  assert.deepEqual(notices.map(n=>n[1].requestId),[first.request]);
+  await publishSlot({...signal,checkedAt:'2082-01-01T02:01:00Z'});
+  await runIntake(options);
+  assert.equal(preparations,1);
+  assert.equal(lookups,0);
+  await publishSlot({...signal,time:null,places:null,checkedAt:'2082-01-01T02:01:30Z'});
+  await runIntake(options);
+  assert.equal(lookups,2); // Both remaining requests match the day. Only the first includes 10:30.
+  assert.equal(preparations,1);
+  const controller=new AbortController();
+  let wake, ready;
+  const started=new Promise(resolve=>{ready=resolve;});
+  const notified=new Promise(resolve=>{wake=resolve;});
+  const worker=watchIntake({...options,operator:{...options.operator,readConfirmation:async()=>{ready();return null;}},
+    notifyReview:async(...args)=>{await options.notifyReview(...args);wake();}},controller.signal);
+  let timer;
+  const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Missing calendar wakeup')),5500);});
+  try {
+    await Promise.race([started,worker,deadline]);
+    const closed={...signal,available:false,checkedAt:'2082-01-01T02:02:00Z'};
+    await publishSlot(closed);
+    assert.equal(await publishSlot(signal),false);
+    await runIntake(options);
+    assert.equal(preparations,1);
+    const opening={...signal,places:2,checkedAt:'2082-01-01T02:03:00Z',scope:'shared',route:'fr_vfs',appointmentType:'standard',
+      available:true,category:'Краткосрочная виза'};
+    await assert.rejects(publishCalendarEvent(sql,'live',{...opening,requestId:first.request},options.now()),/общего календаря/);
+    const source={environment:'live',async *events(input){
+      assert.deepEqual(Object.keys(input),['signal']);
+      yield opening;
+    }};
+    await consumeCalendar({sql,calendar:source,signal:controller.signal,environment:'live',now:options.now});
+    await Promise.race([notified,worker,deadline]);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+    await worker;
+  }
+  assert.deepEqual(notices.map(n=>n[0]),['69001','69002']);
+  assert.deepEqual(notices.map(n=>n[1].requestId),[first.request,second.request]);
+  assert.equal(preparations,2);
+  const [permissions]=await sql`select has_table_privilege('anon','booking_intake.france_calendar_candidates','select') as readable,
+    has_function_privilege('authenticated','booking_intake.record_france_slot(boolean,text,integer,date,time,integer,boolean,timestamptz)','execute') as writable`;
+  assert.deepEqual({...permissions},{readable:false,writable:false});
 });
 test('legacy French drafts resume and discontinued routes cannot be submitted',async()=>{
   const db=cluster.sql;

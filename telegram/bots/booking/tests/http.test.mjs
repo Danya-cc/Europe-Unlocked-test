@@ -169,6 +169,23 @@ test("sendDocument uploads the original bytes only to the configured owner and c
   await assert.rejects(() => deliver(owner, input), err => !err.definitelyNotSent);
 });
 
+test("the review alert goes to the applicant's private chat as a message", async () => {
+  const {telegramReviewNotice} = await import("../server.mjs");
+  const calls = [];
+  const config = {owner,botToken,fetchImpl:async (url,options) => {
+    calls.push({url,body:options.body});
+    return Response.json({ok:true,result:{chat:{type:"private",id:+owner},message_id:9}});
+  }};
+  await assert.rejects(telegramReviewNotice(config,"100002","sample"));
+  assert.equal(calls.length,0);
+  await telegramReviewNotice(config,owner,"Проверьте итоговую страницу VFS.");
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].url.endsWith("/sendMessage"));
+  assert.equal(calls[0].body.get("chat_id"),owner);
+  assert.equal(calls[0].body.get("text"),"Проверьте итоговую страницу VFS.");
+  assert.equal(calls[0].body.has("document"),false);
+});
+
 test("public entry serves the private workspace shell, official guidance and immutable asset allowlist", async t => {
   const get = await start(t);
   const page = await get("/");
