@@ -8,6 +8,9 @@ import {fieldsFor,validate} from '../applicant/fields.mjs';
 import {formButton} from '../../../../supabase/functions/booking-telegram/launch.mjs';
 import {handleUpdate} from '../../../../supabase/functions/booking-telegram/flow.mjs';
 import {profileHttp} from '../../../../supabase/functions/booking-profile/http.mjs';
+import {createProfileApi} from '../applicant/api.mjs';
+import {runIntake} from '../applicant/run.mjs';
+import {PDFDocument} from 'pdf-lib';
 
 let cluster,server,base;
 const token='test-token', owner=87654;
@@ -101,6 +104,70 @@ test('provider fields and invalid dates, shared booking identity, no credential 
   assert.throws(()=>validate('it_almaviva',{...form,birthDate:'1999-02-29'}));
   assert.throws(()=>validate('de_visametric',{...values,passport:'12345'}));
   assert.throws(()=>validate('de_visametric',{...values,expiresOn:''}));
+});
+
+test('completed intake reaches the operator only on an exact slot and delivers the verified original to its owner once',async()=>{
+  const db=cluster.sql, uid=54871, key=randomBytes(32).toString('base64');
+  let messageId=0;
+  const send=text=>handleUpdate(db,{message_id:++messageId,from:{id:uid},chat:{id:uid,type:'private'},text},messageId,
+    {url:'https://forms.example.com/',token});
+  const profile=createProfileApi({sql:db,botToken:token,encryptionKey,hosted:{testOnly:false}});
+  let last;
+  for(const text of ['/new','Пермь, Самара','Краткосрочная виза','Деловая или профессиональная поездка',
+      '01.01.2081','02.01.2081','10:00-12:30','2']) last=await send(text);
+  const grant=new URL(last.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
+  const body={grant,initData:auth(uid),formVersion:2,consent:true};
+  const first=await profile('save',{...body,index:1,values:common});
+  const searches=[];
+  const operator={environment:'live', async availableSlots(search,loadApplicants){
+    searches.push(search);
+    if (search.requestId === first.request) {
+      assert.deepEqual((await loadApplicants()).map(p=>p.passport),['012345678','012345679']);
+    }
+    return offers;
+  }, async book(data) {
+    calls.push(data);
+    return {status:'confirmed',slot:{...data.slot},passports:data.applicants.map(p=>p.passport),reference:'TEST-ONLY-01',bytes};
+  }};
+  const calls=[], delivered=[];
+  const instant=new Date('2081-01-01T03:00:00Z');
+  const slot={route:'fr_vfs',appointmentType:'standard',city:'perm',category:'Краткосрочная виза',
+    subcategory:'Красткосрочная виза с деловой или профессиональной целью',date:'2081-01-01',time:'12:30',places:2,
+    checkedAt:instant.toISOString()};
+  let offers=[slot];
+  const document=await PDFDocument.create();document.addPage().drawText('LOCAL TEST ONLY');
+  const bytes=Buffer.from(await document.save());
+  const options={sql:db,profileKey:encryptionKey,bookingKey:key,operator,now:()=>instant,
+    deliver:async(...args)=>{delivered.push(args);}};
+  await runIntake(options);
+  assert.equal(calls.length,0);
+  assert.equal(searches.length,0);
+  const second=await profile('save',{...body,index:2,values:{...common,passport:'01 2345679'}});
+  assert.equal(second.saved,2);
+  await runIntake({...options,operator:{...operator,environment:'sandbox'}});
+  offers=[{time:null},{time:'12:31'},{time:'09:59'},{places:1},{city:'omsk'},{date:'2081-01-03'},
+    {category:'Национальная виза'},{subcategory:'Другие краткосрочные визы'},{appointmentType:'prime-time'},
+    {route:'it_vms'},{requestId:'someone-else'},{checkedAt:'2081-01-01T02:50:00Z'}].map(change=>({...slot,...change}));
+  await runIntake(options);
+  assert.equal(calls.length,0);
+  const search=searches.find(s=>s.requestId===first.request);
+  assert.deepEqual([...search.cities],['perm','samara']);
+  assert.equal(search.people,2);
+  assert.equal(search.timeTo,'12:30');
+  assert.doesNotMatch(JSON.stringify(search),/passport|example.com|applicants|owner_id/);
+  offers=[slot,slot];
+  await Promise.all([runIntake(options),runIntake(options)]);
+  await runIntake(options);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].requestId,first.request);
+  assert.equal(calls[0].applicants.length,2);
+  assert.equal(calls[0].applicants[0].phoneCountryCode,'7');
+  assert.equal(calls[0].applicants[1].passport,'012345679');
+  assert.equal(delivered.length,1);
+  assert.equal(delivered[0][0],String(uid));
+  assert.deepEqual(Buffer.from(delivered[0][1]),bytes);
+  assert.deepEqual(delivered[0][2],{requestId:first.request,reference:'TEST-ONLY-01',city:'perm',date:slot.date,time:slot.time});
+  assert.match((await send('/status')).text,/Запись подтверждена VFS/);
 });
 
 test('hosted API accepts Pages preflight and rejects foreign origins and oversized input',async()=>{

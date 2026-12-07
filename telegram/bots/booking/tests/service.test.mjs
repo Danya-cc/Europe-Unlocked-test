@@ -73,6 +73,24 @@ function snapshot(city, slots, checkedAt = start) {
   return { city, category: "tourism-standard", checkedAt, slots };
 }
 
+test("an explicitly rejected slot waits for a new offer, and an ambiguous second attempt is never replayed", async () => {
+  let attempts = 0;
+  const provider = {book:async () => {
+    if (++attempts === 1) return {status:"unavailable",bookingCreated:false};
+    throw Error("response lost");
+  }};
+  const {service,feed} = harness({provider});
+  await service.create(owner, criteria, "rejected-slot");
+  feed([snapshot("moscow", [slot])]);
+  assert.equal((await service.tick(owner))[0].status, "searching");
+  await service.tick(owner);
+  assert.equal(attempts, 1);
+  feed([snapshot("moscow", [slot, {...slot,time:"12:15"}])]);
+  assert.equal((await service.tick(owner))[0].status, "uncertain");
+  await service.tick(owner);
+  assert.equal(attempts, 2);
+});
+
 test("a manual offer follows fresh checks, disappears when unverified and expires at the local deadline", async () => {
   const { service, feed, clock } = harness();
   const draft = await service.create(owner, { ...criteria, cities: ["moscow"], mode: "review" }, "manual-offer");

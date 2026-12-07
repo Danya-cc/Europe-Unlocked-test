@@ -47,14 +47,23 @@ function today(zone) {
   return value('year') + '-' + value('month') + '-' + value('day');
 }
 const readableDate = iso => iso.split('-').reverse().join('.');
+function bookingProgress(row) {
+  if (!row.category) return 'Для оформления создайте новую заявку с категорией через /new.';
+  if (!row.profiles_ready_at) return 'Заполнено анкет: ' + (row.profiles_saved || 0) + ' из ' + row.people + '.';
+  if (row.profiles_test_only) return 'Тестовые анкеты готовы. Визит в VFS не оформлен.';
+  if (row.has_document) return row.booking_status === 'delivered'
+    ? 'Запись подтверждена VFS. Документ отправлен в этот чат.' : 'Запись подтверждена VFS. Документ сохранён.';
+  if (row.booking_status === 'attempting') return 'Окно найдено. Ожидаем результат оформления от VFS.';
+  if (row.booking_status === 'uncertain') return 'Нужно сверить результат с VFS. Повторная отправка приостановлена.';
+  if (row.booking_status === 'searching') return 'Идёт подбор подходящего времени. Визит ещё не подтверждён.';
+  if (row.booking_status === 'expired') return 'Период поиска завершён.';
+  return 'Анкеты готовы к оформлению. Визит ещё не подтверждён.';
+}
 function summary(id, row, compact = false) {
   const centres = compact && row.cities.length > 2 ? row.cities.slice(0,2).map(code=>cities[code].name).join(', ') + ' и ещё ' + (row.cities.length-2) : row.cities.map(code=>cities[code].name).join(', ');
-  const progress = !row.category ? 'Для оформления создайте новую заявку с категорией через /new.' : row.profiles_ready_at
-    ? (row.profiles_test_only ? 'Тестовые анкеты готовы.' : 'Анкеты готовы к оформлению.') + ' Визит ещё не подтверждён.'
-    : 'Заполнено анкет: ' + (row.profiles_saved || 0) + ' из ' + row.people + '.';
   return 'Заявка №' + id + ' · ' + routes[row.route || 'fr_vfs'] + ' · ' + centres + '\n' +
     (row.category ? row.category + ' · ' + row.button_label : 'Категория визы не указана') + '\n' +
-    readableDate(row.first) + ' — ' + readableDate(row.last) + ', ' + row.start + '–' + row.end + '\nЧеловек: ' + row.people + '\n' + progress;
+    readableDate(row.first) + ' — ' + readableDate(row.last) + ', ' + row.start + '–' + row.end + '\nЧеловек: ' + row.people + '\n' + bookingProgress(row);
 }
 
 async function conversation(tx, owner, text, draft, config) {
@@ -93,6 +102,14 @@ async function conversation(tx, owner, text, draft, config) {
       to_char(time_from,'HH24:MI') as start,to_char(time_to,'HH24:MI') as "end",people,profiles_saved,profiles_ready_at,profiles_test_only
       from booking_intake.requests r left join booking_intake.france_visa_options v on v.id=r.visa_option_id
       where owner_id=${owner} and route='fr_vfs' order by r.id desc limit 10`;
+    const ready = rows.filter(row => row.profiles_ready_at && !row.profiles_test_only);
+    if (ready.length && (await tx`select to_regclass('booking_private.applications') is not null as installed`)[0].installed) {
+      const states = await tx`select r.id, a.status as booking_status, a.document is not null as has_document
+        from booking_intake.requests r join booking_private.applications a
+          on a.owner_id='fr-intake:' || r.id::text and a.request_key='fr_vfs'
+        where r.owner_id=${owner} and r.id=any(${tx.array(ready.map(row=>String(row.id)))}::bigint[])`;
+      for (const row of ready) Object.assign(row, states.find(state => state.id === row.id));
+    }
     let body = rows.length ? 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row)).join('\n\n') : 'Сохранённых заявок пока нет.';
     if (body.length > 3700) body = 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row,true)).join('\n\n');
     if (draft && rows.length && config?.url) return withForms(answer(body+'\n\nПродолжить черновик можно через /new.'),config,owner,rows);

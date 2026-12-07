@@ -1,8 +1,10 @@
 import { PDFDocument } from "pdf-lib";
+import { cities as franceCentres } from "../../../supabase/functions/booking-telegram/cities.mjs";
 
 export { vfsDashboard as VFS_LOGIN } from "../../../supabase/functions/booking-telegram/launch.mjs";
 
-const zones = new Map([["moscow", "Europe/Moscow"], ["spb", "Europe/Moscow"], ["ekb", "Asia/Yekaterinburg"]]);
+const cabinetCities = new Set(["moscow", "spb", "ekb"]);
+const zones = new Map(Object.entries(franceCentres).map(([city, centre]) => [city, centre.zone]));
 const clocks = new Map([...new Set(zones.values())].map(timeZone => [timeZone, new Intl.DateTimeFormat("sv-SE", {
   timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
 })]));
@@ -13,7 +15,7 @@ class BookingError extends Error {
 function requireValue(condition, message) {
   if (!condition) throw new BookingError(400, message);
 }
-function validDate(value) {
+export function validDate(value) {
   if (typeof value !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + "T00:00:00Z");
   return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
@@ -22,13 +24,17 @@ const validTime = value => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5
 const localTime = (date, city) => clocks.get(zones.get(city)).format(date);
 // Окно начинается в нулевую секунду указанной минуты.
 const earliestStart = (date, city) => localTime(new Date(Math.ceil(date.getTime() / 60_000) * 60_000), city);
+export function searchPeriodOpen(criteria, current) {
+  const end = criteria.dateTo + " " + criteria.timeTo;
+  return criteria.cities.some(city => earliestStart(current, city) <= end);
+}
 const textField = value => typeof value === "string" && value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
 const passportKey = value => typeof value === "string" ? value.toUpperCase().replace(/[\s-]/g, "") : "";
 
 function parseCriteria(form, current) {
   requireValue(form && typeof form === "object", "Нужны условия поиска.");
   const { cities, dateFrom, dateTo, timeFrom, timeTo, weekdays, excludedDates, mode, email, applicants } = form;
-  requireValue(Array.isArray(cities) && cities.length && cities.every(city => zones.has(city)), "Выберите город из списка.");
+  requireValue(Array.isArray(cities) && cities.length && cities.every(city => cabinetCities.has(city)), "Выберите город из списка.");
   requireValue(validDate(dateFrom) && validDate(dateTo) && dateFrom <= dateTo, "Укажите правильный интервал дат.");
   requireValue(validTime(timeFrom) && validTime(timeTo) && timeFrom <= timeTo, "Укажите правильный интервал местного времени.");
   requireValue(Array.isArray(weekdays) && weekdays.length && weekdays.every(d => Number.isInteger(d) && d >= 1 && d <= 7),
@@ -53,6 +59,12 @@ function parseCriteria(form, current) {
 
 const feedLifetime = 5 * 60_000;
 const recoveryDelay = 15 * 60_000;
+const slotTakenNote = "Центр сообщил, что место уже занято. Поиск продолжается.";
+
+export function freshCheck(checkedAt, current) {
+  const age = current - Date.parse(checkedAt);
+  return age >= 0 && age <= feedLifetime;
+}
 
 async function externalCall(operation) {
   let timer;
@@ -81,9 +93,9 @@ function publicMethod(method) {
 }
 
 function matchesCriteria(criteria, slot) {
-  if (!slot || !criteria.cities.includes(slot.city) || slot.category !== category ||
+  if (!slot || !criteria.cities.includes(slot.city) || slot.category !== (criteria.slotCategory ?? category) ||
       !validDate(slot.date) || !validTime(slot.time) || !Number.isSafeInteger(slot.places) ||
-      slot.places < criteria.applicants.length || slot.date < criteria.dateFrom || slot.date > criteria.dateTo ||
+      slot.places < (criteria.people ?? criteria.applicants.length) || slot.date < criteria.dateFrom || slot.date > criteria.dateTo ||
       slot.time < criteria.timeFrom || slot.time > criteria.timeTo || criteria.excludedDates.includes(slot.date)) return false;
   const weekday = new Date(slot.date + "T00:00:00Z").getUTCDay() || 7;
   return criteria.weekdays.includes(weekday);
@@ -95,13 +107,12 @@ function availableForBooking(criteria, slot, current) {
 
 function freshSnapshots(feed, criteria, current) {
   return feed.filter(s => {
-    const age = current - Date.parse(s?.checkedAt);
-    return s?.category === category && criteria.cities.includes(s.city) && Array.isArray(s.slots) &&
-      age >= 0 && age <= feedLifetime;
+    return s?.category === (criteria.slotCategory ?? category) && criteria.cities.includes(s.city) && Array.isArray(s.slots) &&
+      freshCheck(s.checkedAt, current);
   });
 }
 
-function cleanSlot({ city, date, time, places }) {
+function cleanSlot({ city, date, time, places, category }) {
   return { city, date, time, places, category };
 }
 
@@ -141,7 +152,7 @@ function requireState(record, revision, states) {
   }
 }
 
-export function createBookingService({ store, provider, deliver, now = () => new Date() }) {
+export function createBookingService({ store, provider, deliver, loadApplicants, now = () => new Date() }) {
   const currentTime = () => new Date(now());
   async function send(owner, id, revision) {
     const record = await store.get(owner, id);
@@ -200,10 +211,12 @@ export function createBookingService({ store, provider, deliver, now = () => new
   }
 
   async function book(owner, record, slot, checkedAt) {
+    const applicants = loadApplicants ? await loadApplicants(record) : record.criteria.applicants;
+    requireValue(Array.isArray(applicants) && applicants.length === (record.criteria.people ?? record.criteria.applicants.length),
+      "Проверьте заполненные анкеты всех участников.");
     const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt, record);
     const current = currentTime();
-    const age = current - Date.parse(checkedAt);
-    if (age < 0 || age > feedLifetime || !availableForBooking(record.criteria, slot, current)) {
+    if (!freshCheck(checkedAt, current) || !availableForBooking(record.criteria, slot, current)) {
       return store.transition(owner, record.id, locked.revision, "attempting", "searching", {
         slot: null, checkedAt, note: "Данные окна устарели. Ожидаем следующую проверку."
       });
@@ -212,15 +225,19 @@ export function createBookingService({ store, provider, deliver, now = () => new
     const unknown = () => next("uncertain", "Исход записи не подтверждён. Проверьте официальный кабинет перед любыми действиями.");
     let result;
     try {
-      result = await externalCall(() => provider.book({ record: locked, slot, attemptKey: locked.id + ":" + locked.revision }));
+      const forProvider = loadApplicants ? { ...locked, criteria: { ...locked.criteria, applicants } } : locked;
+      result = await externalCall(() => provider.book({ record: forProvider, slot, attemptKey: locked.id + ":" + locked.revision }));
     } catch {
       return unknown();
+    }
+    if (result?.status === "unavailable" && result.bookingCreated === false) {
+      return next("searching", slotTakenNote);
     }
     if (result?.status === "needs_action") {
       return next("uncertain", "Оператор запросил личное действие. Проверьте запись в официальном кабинете, затем приложите подтверждение или укажите, что записи нет.");
     }
     if (result?.status !== "confirmed" || !Array.isArray(result.passports)) return unknown();
-    const expected = record.criteria.applicants.map(person => passportKey(person.passport)).sort();
+    const expected = applicants.map(person => passportKey(person.passport)).sort();
     const actual = result.passports.map(passportKey).sort();
     if (expected.length !== actual.length || expected.some((p, i) => p !== actual[i])) return unknown();
     let document;
@@ -237,8 +254,7 @@ export function createBookingService({ store, provider, deliver, now = () => new
     const current = currentTime();
     const { criteria, id, revision } = record;
     const updateSearch = (to, patch) => store.transition(owner, id, revision, record.status, to, patch, record);
-    const end = criteria.dateTo + " " + criteria.timeTo;
-    if (criteria.cities.every(city => earliestStart(current, city) > end)) {
+    if (!searchPeriodOpen(criteria, current)) {
       return updateSearch("expired", { slot: null, note: "Период поиска завершён." });
     }
 
@@ -249,6 +265,8 @@ export function createBookingService({ store, provider, deliver, now = () => new
     candidates.sort((a, b) => a.slot.date.localeCompare(b.slot.date) || a.slot.time.localeCompare(b.slot.time) ||
       criteria.cities.indexOf(a.slot.city) - criteria.cities.indexOf(b.slot.city));
     for (const { slot, checkedAt } of candidates) {
+      if (record.note === slotTakenNote && sameSlot(record.slot, slot) &&
+          Date.parse(checkedAt) <= Date.parse(record.checkedAt)) continue;
       if (record.status === "searching" && criteria.mode === "auto" && typeof provider?.book === "function") {
         try {
           return await book(owner, record, slot, checkedAt);
@@ -264,6 +282,8 @@ export function createBookingService({ store, provider, deliver, now = () => new
         ...(changed ? { slot } : {}), checkedAt, note
       });
     }
+
+    if (record.note === slotTakenNote && candidates.length) return record;
 
     const complete = new Set(snapshots.filter(s => s.complete !== false).map(s => s.city));
     let note = "По проверенным городам подходящих мест пока нет.";

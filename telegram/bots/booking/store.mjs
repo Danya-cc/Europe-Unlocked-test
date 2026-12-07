@@ -132,7 +132,7 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
     return mutate(owner, id, revision, "searching", "attempting", async (current, tx) => {
       editable(current);
       if (checkedAt != null) {
-        const size = current.criteria.applicants.length;
+        const size = current.criteria.people ?? current.criteria.applicants.length;
         if (!Number.isSafeInteger(slot.places) || size < 1 || size > slot.places) {
           throw error(400, "В окне недостаточно подтверждённых мест для группы.");
         }

@@ -44,8 +44,7 @@ function display(data) {
   if (complete) {
     get('status').textContent = 'Сохранено анкет: '+data.saved+' из '+data.people+'. '+(testOnly
       ? 'Тестовая заявка готова. Визит в VFS не оформлен.'
-      : 'Данные готовы к оформлению. Запись на приём ещё не подтверждена.');
-    get('vfs').href = data.continueUrl;
+      : 'Результат оформления можно посмотреть в разделе «Мои заявки» в Telegram.');
     return;
   }
   get('status').textContent = 'Заявитель '+index+' из '+data.people+'. Заполнено анкет: '+data.saved+'.';
@@ -70,6 +69,12 @@ function display(data) {
 }
 
 function showError(error) { get('error').textContent=error.message || 'Проверьте соединение и попробуйте ещё раз.'; }
+get('return-to-bot').addEventListener('click', event => {
+  if (typeof app?.close === 'function') {
+    event.preventDefault();
+    app.close();
+  }
+});
 get('profile').addEventListener('submit',async event=>{
   event.preventDefault();
   const button = event.currentTarget.querySelector('button');
