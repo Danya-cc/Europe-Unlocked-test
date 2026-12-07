@@ -9,6 +9,7 @@ verify_jwt = false
 [functions.booking-telegram]
 # Telegram verifies deliveries with its secret header; setup requires a single-use grant.
 verify_jwt = false
+import_map = "./functions/booking-telegram/deno.json"
 
 [functions.booking-profile]
 # The Mini App verifies Telegram initData and an owner-bound, expiring request grant.

@@ -1,6 +1,8 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { applicantStorage } from '../applicant/api.mjs';
 import { temporaryPostgres } from './store-postgres.mjs';
 import { handleUpdate, markDelivered } from '../../../../supabase/functions/booking-telegram/flow.mjs';
 
@@ -13,11 +15,13 @@ before(async () => {
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql', import.meta.url), 'utf8'));
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261207125056_france_visa_options.sql', import.meta.url), 'utf8'));
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261207133109_applicant_profile_handoff.sql', import.meta.url), 'utf8'));
+  await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261207150330_applicant_chat_drafts.sql', import.meta.url), 'utf8'));
 });
 after(async () => { await cluster?.close(); });
 
 const message = (owner, id, text) => ({ message_id:id, from:{ id:owner }, chat:{ type:'private', id:owner }, text });
 const send = (owner,id,text) => handleUpdate(sql,message(owner,id,text),id);
+const profileConfig = {testOnly:true,encryptionKey:randomBytes(32).toString('base64')};
 test('all French centres and a comma-separated selection survive saving and status', async () => {
   for (const [owner, selection] of [[710, 'Все города'], [711, 'Омск, Уфа']]) {
     let id = 0;
@@ -101,4 +105,71 @@ test('city-specific options and official national selection in a resumed draft',
     join booking_intake.france_visa_options v on v.id=r.visa_option_id where owner_id=${uid}`;
   assert.equal(record.people,2);
   assert.match(record.vfs_name,/Долгосрочная виза для обучения/);
+});
+
+test('private chat collects and resumes two test applicants, validates each reply and keeps drafts encrypted', async () => {
+  const owner=904, other=905;
+  let id=0;
+  const deliver=(n,text)=>handleUpdate(sql,message(owner,n,text),n,profileConfig);
+  const reply=text=>deliver(++id,text);
+  let intro;
+  for (const text of ['/new','Омск','Краткосрочная виза','Другие краткосрочные визы','01.02.2090','02.02.2090','Любое время','2']) intro=await reply(text);
+  assert.match(intro.text,/Тестовая анкета/);
+  assert.doesNotMatch(JSON.stringify(intro),/web_app|https:/);
+  const requestId=intro.text.match(/№(\d+)/)[1];
+  const resume='Заполнить анкету №'+requestId;
+  const consent='Согласен на тестовую анкету';
+  assert.match((await reply('UNSOLICITED')).text,/Разрешаете/);
+  assert.match((await reply(consent)).text,/Введите имя/);
+  assert.match((await reply('ИМЯ')).text,/Проверьте поле/);
+  const accepted=await reply('FICTIVE');
+  assert.deepEqual(await deliver(id,'FICTIVE'),accepted);
+  assert.match((await reply('/start')).text,/Введите фамилию/);
+  assert.ok((await reply('/status')).reply_markup.keyboard.flat().includes(resume));
+  assert.match((await reply(resume)).text,/Введите фамилию/);
+  assert.match((await handleUpdate(sql,message(other,1,resume),1,profileConfig)).text,/недоступна/);
+  await reply('EXAMPLE');
+  assert.match((await reply('Назад')).text,/фамилию/);
+  await reply('EXAMPLE');
+  await reply('Женский');
+  assert.match((await reply('31.02.2000')).text,/Проверьте поле/);
+  await reply('19.02.2000');
+  await reply('Россия');
+  assert.match((await reply('12345')).text,/Проверьте поле/);
+  await reply('01 1234567');
+  assert.match((await reply('01.01.2001')).text,/Проверьте поле/);
+  await reply('01/01/2090');
+  assert.match((await reply('нет')).text,/Проверьте поле/);
+  await reply('+7 (999) 000-00-00');
+  const [draft]=await sql`select encrypted_data from applicant_intake.chat_drafts where request_id=${requestId}`;
+  const [journal]=await sql`select d.draft::text, (select string_agg(response::text,'') from booking_intake.replies where owner_id=d.owner_id) as replies
+    from booking_intake.dialogs d where owner_id=${owner}`;
+  assert.doesNotMatch(JSON.stringify(journal)+draft.encrypted_data.toString('utf8'),/FICTIVE|EXAMPLE|011234567|9990000000|UNSOLICITED/);
+  await reply('/new');
+  await reply('/cancel');
+  assert.match((await reply(resume)).text,/почту/);
+  assert.match((await reply('bad email')).text,/Проверьте поле/);
+  const next=await reply('test-only@example.com');
+  assert.match(next.text,/Заявитель 2 из 2/);
+  assert.deepEqual(await deliver(id,'test-only@example.com'),next);
+  assert.match((await reply('IGNORED')).text,/Разрешаете/);
+  await reply(consent);
+  await reply('SECOND');
+  await reply('/cancel');
+  assert.match((await reply(resume)).text,/Разрешаете/);
+  for (const text of [consent,'SECOND','EXAMPLE','Мужской','2000-02-19','Россия']) await reply(text);
+  assert.match((await reply('011234567')).text,/уже указан/);
+  for (const text of ['011234568','01.01.2090','+79990000001']) await reply(text);
+  const done=await reply('test-two@example.com');
+  assert.deepEqual(await deliver(id,'test-two@example.com'),done);
+  assert.match(done.text,/Заполнено 2 из 2/);
+  assert.match((await reply('/status')).text,/Тестовые анкеты готовы/);
+  const store=applicantStorage(sql,profileConfig.encryptionKey);
+  await assert.rejects(store.readReadyRequest(requestId),{status:409});
+  const ready=await store.readReadyRequest(requestId,{testOnly:true});
+  assert.deepEqual(ready.applicants.map(p=>p.passport),['011234567','011234568']);
+  assert.equal(ready.applicants[0].email,'test-only@example.com');
+  assert.equal(ready.applicants[0].phoneCountryCode,'7');
+  assert.equal(ready.applicants[1].firstName,'SECOND');
+  assert.equal((await sql`select 1 from applicant_intake.chat_drafts where request_id=${requestId}`).length,0);
 });

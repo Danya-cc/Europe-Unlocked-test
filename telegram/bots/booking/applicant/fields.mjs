@@ -47,14 +47,25 @@ export function phoneParts(value) {
 }
 
 export function validate(route,input,now = new Date()) {
-  const fail = label=>{throw Object.assign(new Error('Проверьте поле «'+label+'».'),{status:400});};
-  if (!input || Array.isArray(input) || typeof input !== 'object') fail('Анкета');
+  return validateFields(route,input,now,false);
+}
+
+export function validateChatAnswers(input,now = new Date()) {
+  return validateFields('fr_vfs',input,now,true);
+}
+
+function validateFields(route,input,now,partial) {
   const fields = fieldsFor(route);
+  const fail = label=>{throw Object.assign(new Error('Проверьте поле «'+label+'».'),{
+    status:400, field:fields.find(field=>field.label===label)?.key,
+  });};
+  if (!input || Array.isArray(input) || typeof input !== 'object') fail('Анкета');
   // An already open v2 client can still submit its old French form.
   const legacy = route === 'fr_vfs' ? ['russianName','franceVisasReference'] : [];
   if (Object.keys(input).some(key=>!legacy.includes(key) && !fields.some(field=>field.key===key))) fail('Анкета');
   const result = {};
   for (const {key,label,type,options,required} of fields) {
+    if (partial && !Object.hasOwn(input,key)) continue;
     if (input[key] != null && typeof input[key] !== 'string') fail(label);
     let value=(input[key] || '').trim();
     if (!value && !required) continue;
@@ -88,6 +99,6 @@ export function validate(route,input,now = new Date()) {
   if (result.expiresOn && (result.expiresOn<day || result.expiresOn<=result.birthDate || result.issuedOn>=result.expiresOn)) fail(definitions.expiresOn[0]);
   if (result.travelFrom && result.travelFrom<day) fail(definitions.travelFrom[0]);
   if (result.travelTo && result.travelTo<result.travelFrom) fail(definitions.travelTo[0]);
-  if (/^(россия|рф|российская федерация|russia|rus|russian federation)$/iu.test(result.nationality) && !/^\d{9}$/.test(result.passport)) fail(definitions.passport[0]);
+  if (result.passport && /^(россия|рф|российская федерация|russia|rus|russian federation)$/iu.test(result.nationality) && !/^\d{9}$/.test(result.passport)) fail(definitions.passport[0]);
   return result;
 }

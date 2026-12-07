@@ -1,4 +1,5 @@
-import { formButton, routes } from './launch.mjs';
+import { routes } from './launch.mjs';
+import { answer, chatProfile } from '../../../telegram/bots/booking/applicant/chat.mjs';
 
 import { cities } from './cities.mjs';
 const visaCategories = ['Краткосрочная виза', 'Национальная виза'];
@@ -10,15 +11,6 @@ for (let i = 0; i < cityCodes.length; i += 2) {
 cityKeyboard.push(['Все города']);
 const home = [['Новая заявка', 'Мои заявки']];
 const cancel = ['Отменить черновик'];
-function withForms(result, config, owner, rows) {
-  const buttons = rows.filter(row => row.category).map(row => formButton(config,owner,row)).filter(Boolean);
-  if (!buttons.length) return result;
-  return {text:result.text + '\n\nАнкета открывается кнопкой под сообщением. Новую ссылку выдаёт /status.',
-    reply_markup:{inline_keyboard:buttons.map(button=>[button])}};
-}
-function answer(text, keyboard = home) {
-  return {text, reply_markup:{keyboard, resize_keyboard:true}};
-}
 function prompt(draft, error = '', options = []) {
   const lead = error ? error + '\n\n' : '';
   const questions = {
@@ -98,8 +90,10 @@ async function conversation(tx, owner, text, draft, config) {
     await tx`update booking_intake.dialogs set draft=${tx.json(draft)} where owner_id=${owner}`;
   }
   if (/^\/start(?:@europe_unlocked_bot)?(?:\s|$)/i.test(text)) {
+    if (draft?.step === 'profile') return chatProfile(tx,owner,draft.requestId,config,'resume');
     return draft ? showPrompt(draft,'Продолжим незавершённую заявку.') :
-      answer('Europe Unlocked · Виза во Францию\nПодача через VFS Global. Создайте заявку на удобные даты. Паспортные данные в чат не присылайте.');
+      answer('Europe Unlocked · Виза во Францию\nВыберите удобные даты, затем заполните анкету каждого заявителя здесь, в личном чате.' +
+        (config?.testOnly !== false ? '\nТестовый режим. Используйте только вымышленные данные.' : ''));
   }
   if (text === 'Мои заявки' || text === '/status') {
     const rows = await tx`select r.id,cities,route,v.category,v.button_label,date_from::text as first,date_to::text as last,
@@ -124,11 +118,22 @@ async function conversation(tx, owner, text, draft, config) {
     }
     let body = rows.length ? 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row)).join('\n\n') : 'Сохранённых заявок пока нет.';
     if (body.length > 3700) body = 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row,true)).join('\n\n');
-    if (draft && rows.length && config?.url) return withForms(answer(body+'\n\nПродолжить черновик можно через /new.'),config,owner,rows);
-    return draft ? showPrompt(draft,body) : withForms(answer(body),config,owner,rows);
+    if (draft && draft.step !== 'profile') return showPrompt(draft,body);
+    const resume = rows.filter(row=>row.category && !row.profiles_ready_at).map(row=>['Заполнить анкету №'+row.id]);
+    if (resume.length) body += '\n\nВыберите заявку, чтобы продолжить с последнего вопроса.';
+    return answer(body,[...resume,...home]);
   }
-  if (text === cancel[0] || text === '/cancel') return draft ? saveDraft(null) : answer('Открытого черновика нет.');
-  if (text === 'Новая заявка' || text === '/new') return draft ? showPrompt(draft) : saveDraft(newDraft);
+  if (text === cancel[0] || text === '/cancel') {
+    if (draft?.step === 'profile') return chatProfile(tx,owner,draft.requestId,config,'cancel');
+    return draft ? saveDraft(null) : answer('Открытого черновика нет.');
+  }
+  if (text === 'Новая заявка' || text === '/new') return draft && draft.step !== 'profile' ? showPrompt(draft) : saveDraft(newDraft);
+  const chosen = /^Заполнить анкету №([1-9]\d{0,18})$/.exec(text);
+  if (chosen) {
+    if (draft && draft.step !== 'profile') return showPrompt(draft,'Сначала завершите выбор условий или отмените черновик через /cancel.');
+    return chatProfile(tx,owner,chosen[1],config,'resume');
+  }
+  if (draft?.step === 'profile') return chatProfile(tx,owner,draft.requestId,config,'answer',text);
   if (!draft) return answer('Выберите «Новая заявка» или «Мои заявки».');
   switch (draft.step) {
     case 'city': {
@@ -170,9 +175,8 @@ async function conversation(tx, owner, text, draft, config) {
       const route = draft.route || 'fr_vfs';
       const [row] = await tx`insert into booking_intake.requests (owner_id,cities,date_from,date_to,time_from,time_to,people,route,visa_option_id)
         values (${owner},${tx.array(draft.cities)},${draft.first},${draft.last},${draft.start},${draft.end},${people},${route},${draft.visaOptionId}) returning id`;
-      await saveDraft(null);
       const saved = {...draft,id:row.id,route,people};
-      return withForms(answer('Заявка сохранена.\n' + summary(row.id,saved)),config,owner,[saved]);
+      return chatProfile(tx,owner,String(row.id),config,'resume','','Заявка сохранена.\n' + summary(row.id,saved));
     }
     default: throw new Error('Invalid intake state');
   }
@@ -187,7 +191,12 @@ export async function handleUpdate(sql, message, updateId, config) {
     await tx`insert into booking_intake.dialogs (owner_id) values (${owner}) on conflict do nothing`;
     const [dialog] = await tx`select draft,last_message_id from booking_intake.dialogs where owner_id=${owner} for update`;
     const [prior] = await tx`select response from booking_intake.replies where owner_id=${owner} and update_id=${updateId}`;
-    if (prior) return prior.response;
+    if (prior) {
+      if (prior.response?.reply_markup?.inline_keyboard?.flat().some(button => button.web_app)) {
+        return answer('Теперь анкету можно заполнить в чате. Выберите «Мои заявки».');
+      }
+      return prior.response;
+    }
     if (Number(dialog.last_message_id) >= message.message_id) return null;
     const response = await conversation(tx,owner,message.text.trim(),dialog.draft,config);
     await tx`update booking_intake.dialogs set last_message_id=${message.message_id} where owner_id=${owner}`;

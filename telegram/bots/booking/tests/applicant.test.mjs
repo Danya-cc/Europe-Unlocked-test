@@ -27,7 +27,7 @@ const common={sex:'F',firstName:'TEST',lastName:'PERSON',birthDate:'2000-02-01',
 const values={...common,russianName:'Тест Тест',franceVisasReference:'FRA123456'};
 before(async()=>{
   cluster=await temporaryPostgres();
-  for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql','../../../../supabase/migrations/20261207125056_france_visa_options.sql','../../../../supabase/migrations/20261207133109_applicant_profile_handoff.sql','../../../../supabase/migrations/20261207144257_france_calendar_signals.sql'])
+  for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql','../../../../supabase/migrations/20261207125056_france_visa_options.sql','../../../../supabase/migrations/20261207133109_applicant_profile_handoff.sql','../../../../supabase/migrations/20261207144257_france_calendar_signals.sql','../../../../supabase/migrations/20261207150330_applicant_chat_drafts.sql'])
     await cluster.sql.unsafe(await readFile(new URL(path,import.meta.url),'utf8'));
   server=applicantServer({sql:cluster.sql,botToken:token,encryptionKey,hosted:{testOnly:true}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -40,12 +40,15 @@ async function publishSlot({city,subcategory,date,time=null,places=null,checkedA
   return publishCalendarEvent(cluster.sql,testOnly?'sandbox':'live',{scope:'shared',route:'fr_vfs',appointmentType:'standard',
     city,category:option.category,subcategory,date,time,places,checkedAt,available},new Date(checkedAt));
 }
-test('real Telegram flow to private form, group, retries, encrypted rows and access checks',async()=>{
+test('previously issued form links still save a group, handle retries and enforce ownership',async()=>{
   let id=0;
   const send=text=>handleUpdate(cluster.sql,{message_id:++id,from:{id:owner},chat:{id:owner,type:'private'},text},id,{url:'https://forms.example.com/',token});
   let result;
   for (const text of ['/new','Пермь, Омск','Краткосрочная виза','Другие краткосрочные визы','01.01.2079','02.01.2079','Любое время','2']) result=await send(text);
-  const grant=new URL(result.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
+  assert.doesNotMatch(JSON.stringify(result),/web_app/);
+  const [row]=await cluster.sql`select id,route,people from booking_intake.requests where owner_id=${owner}`;
+  const oldLink=formButton({url:'https://forms.example.com/',token},owner,row);
+  const grant=new URL(oldLink.web_app.url).searchParams.get('form');
   const post=(path,body)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({grant,initData:auth(owner),...body})});
   assert.equal((await post('/form',{initData:auth(owner+1)})).status,403);
   assert.equal((await post('/form',{initData:'fake'})).status,401);
@@ -92,7 +95,7 @@ test('real Telegram flow to private form, group, retries, encrypted rows and acc
   const status=await send('/status');
   assert.match(status.text,/Тестовые анкеты готовы/);
   assert.doesNotMatch(JSON.stringify(status),/012345678|sample@example/);
-  assert.match(status.reply_markup.inline_keyboard[0][0].text,/Открыть заявку/);
+  assert.doesNotMatch(JSON.stringify(status.reply_markup),/web_app|Заполнить анкету/);
 });
 test('provider fields and invalid dates, shared booking identity, no credential fields',()=>{
   for(const route of ['fr_vfs','de_visametric','it_vms','it_almaviva']){
@@ -113,18 +116,51 @@ test('provider fields and invalid dates, shared booking identity, no credential 
   assert.throws(()=>validate('de_visametric',{...values,expiresOn:''}));
 });
 
+test('a partially completed pre-chat request resumes with the next applicant and discards a superseded draft',async()=>{
+  const db=cluster.sql, uid=87659;
+  await db`insert into booking_intake.dialogs(owner_id) values(${uid})`;
+  const [request]=await db`insert into booking_intake.requests(owner_id,cities,route,date_from,date_to,time_from,time_to,people,visa_option_id)
+    select ${uid},array['omsk'],'fr_vfs','2080-01-01','2080-01-02','09:00','12:00',2,id from booking_intake.france_visa_options
+    where category='Краткосрочная виза' and button_label='Другие краткосрочные визы'
+    returning id,route,people`;
+  const issued=formButton({url:'https://forms.example.com/',token},uid,request);
+  const grant=new URL(issued.web_app.url).searchParams.get('form');
+  const legacy=createProfileApi({sql:db,botToken:token,encryptionKey,hosted:{testOnly:true}});
+  let n=0;
+  const reply=text=>handleUpdate(db,{message_id:++n,from:{id:uid},chat:{type:'private',id:uid},text},n,{encryptionKey,testOnly:true});
+  const button='Заполнить анкету №'+request.id;
+  assert.ok((await reply('/status')).reply_markup.keyboard.flat().includes(button));
+  await reply(button);
+  await reply('Согласен на тестовую анкету');
+  await reply('SUPERSEDED');
+  await legacy('save',{grant,initData:auth(uid),index:1,formVersion:2,consent:true,testData:true,values:common});
+  assert.equal((await db`select 1 from applicant_intake.chat_drafts where request_id=${request.id}`).length,0);
+  assert.match((await reply('LEFTOVER')).text,/Заявитель 2 из 2/);
+  assert.match((await reply(button)).text,/Разрешаете/);
+  let result;
+  for (const text of ['Согласен на тестовую анкету','NEW','PERSON','Женский','19.02.2000','Россия','011234569',
+    '01.01.2090','+79990000000','mixed-test@example.com']) result=await reply(text);
+  assert.match(result.text,/Заполнено 2 из 2/);
+  const handoff=await applicantStorage(db,encryptionKey).readReadyRequest(request.id,{testOnly:true});
+  assert.deepEqual(handoff.applicants.map(p=>p.firstName),['TEST','NEW']);
+});
+
 test('intake prepares one matching slot, waits for personal submission and delivers the verified receipt once',async()=>{
   const db=cluster.sql, uid=54871, key=randomBytes(32).toString('base64');
   let messageId=0;
   const send=text=>handleUpdate(db,{message_id:++messageId,from:{id:uid},chat:{id:uid,type:'private'},text},messageId,
-    {url:'https://forms.example.com/',token});
-  const profile=createProfileApi({sql:db,botToken:token,encryptionKey,hosted:{testOnly:false}});
+    {encryptionKey,testOnly:false});
   let last;
   for(const text of ['/new','Пермь, Самара','Краткосрочная виза','Деловая или профессиональная поездка',
       '01.01.2081','02.01.2081','10:00-12:30','2']) last=await send(text);
-  const grant=new URL(last.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
-  const body={grant,initData:auth(uid),formVersion:2,consent:true};
-  const first=await profile('save',{...body,index:1,values:common});
+  const first={request:last.text.match(/№(\d+)/)[1]};
+  const fill=async passport=>{
+    let result;
+    for (const text of ['Согласен на сохранение','TEST','PERSON','Женский','01.02.2000','Россия',
+      passport,'01.01.2090','+79990000000','sample@example.com']) result=await send(text);
+    return result;
+  };
+  assert.match((await fill('01 2345678')).text,/Заполнено 1 из 2/);
   const searches=[], calls=[], delivered=[], notices=[];
   let receipt=null, receiptChecks=0, submitCalls=0;
   const operator={environment:'live', async availableSlots(search,loadApplicants){
@@ -165,8 +201,7 @@ test('intake prepares one matching slot, waits for personal submission and deliv
   await publishSlot(hint);
   await runIntake(options);
   assert.equal(searches.length,0);
-  const second=await profile('save',{...body,index:2,values:{...common,passport:'01 2345679'}});
-  assert.equal(second.saved,2);
+  assert.match((await fill('01 2345679')).text,/Заполнено 2 из 2/);
   await runIntake({...options,operator:{...operator,environment:'sandbox'}});
   offers=[{time:null},{time:'12:31'},{time:'09:59'},{places:1},{city:'omsk'},{date:'2081-01-03'},
     {category:'Национальная виза'},{subcategory:'Другие краткосрочные визы'},{appointmentType:'prime-time'},
@@ -248,7 +283,8 @@ test('one shared calendar signal wakes the worker, filters all ready requests an
     for (const text of ['/new','Самара','Краткосрочная виза','Другие краткосрочные визы','01.01.2082','03.01.2082',hours,'1']) {
       last=await handleUpdate(sql,{message_id:++number,from:{id:uid},chat:{id:uid,type:'private'},text},number,{url:'https://forms.example.com/',token});
     }
-    const grant=new URL(last.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
+    const oldLink=formButton({url:'https://forms.example.com/',token},uid,{id:last.text.match(/№(\d+)/)[1],route:'fr_vfs',people:1});
+    const grant=new URL(oldLink.web_app.url).searchParams.get('form');
     return () => profile('save',{grant,initData:auth(uid),formVersion:2,consent:true,index:1,values:common});
   }
   const first=await (await startRequest(69001))();

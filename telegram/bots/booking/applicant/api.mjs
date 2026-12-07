@@ -28,6 +28,13 @@ export function applicantStorage(sql, secret) {
   if (key.length!==32 || key.toString('base64')!==secret) throw Error('Invalid profile encryption key');
   const tag=(...pieces)=>createHmac('sha256',key).update(JSON.stringify(pieces)).digest();
   const aad=(form,index,owner,version)=>Buffer.from(JSON.stringify([version,form.request,form.route,index,owner]));
+  function encrypt(form,index,owner,version,values) {
+    const iv=randomBytes(12);
+    const cipher=createCipheriv('aes-256-gcm',key,iv);
+    cipher.setAAD(aad(form,index,owner,version));
+    const bytes=Buffer.concat([cipher.update(JSON.stringify(values),'utf8'),cipher.final()]);
+    return Buffer.concat([iv,cipher.getAuthTag(),bytes]);
+  }
   function decrypt(form,owner,row) {
     const bytes=row.encrypted_data;
     const dec=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
@@ -52,10 +59,11 @@ export function applicantStorage(sql, secret) {
   }
   async function save(form,owner,index,values,hosted) {
     if (!Number.isInteger(index) || index<1 || index>form.people) reject(400,'Проверьте номер участника.');
-    return sql.begin(async tx=>{
+    // A chat answer is part of the webhook transaction; reuse it with a savepoint.
+    const transaction = sql.savepoint || sql.begin;
+    return transaction(async tx=>{
       await tx`select pg_advisory_xact_lock(${form.request}::bigint)`;
       const [old]=await tx`select applicant_no,route,form_version,encrypted_data,owner_tag from applicant_intake.forms where request_id=${form.request} and applicant_no=${index}`;
-      const clear=Buffer.from(JSON.stringify(values));
       if (old && (!Buffer.from(old.owner_tag).equals(tag('owner',owner)) || old.route!==form.route)) reject(403,'Нет доступа к заявке.');
       if (old?.form_version===2) {
         const prior = JSON.parse(decrypt(form,owner,old).toString('utf8'));
@@ -65,13 +73,10 @@ export function applicantStorage(sql, secret) {
       } else {
         const [row]=await tx`select count(*)::int as count from applicant_intake.forms where request_id=${form.request} and route=${form.route} and owner_tag=${tag('owner',owner)} and form_version=2`;
         if (index!==row.count+1) reject(409,'Обновите форму и заполните участников по очереди.');
-        const iv=randomBytes(12);
-        const cipher=createCipheriv('aes-256-gcm',key,iv);
-        cipher.setAAD(aad(form,index,owner,2));
-        const data=Buffer.concat([cipher.update(clear),cipher.final()]);
+        const data=encrypt(form,index,owner,2,values);
         try {
           await tx`insert into applicant_intake.forms(request_id,applicant_no,route,owner_tag,passport_tag,form_version,encrypted_data)
-            values (${form.request},${index},${form.route},${tag('owner',owner)},${tag('passport',form.request,values.passport)},2,${Buffer.concat([iv,cipher.getAuthTag(),data])})
+            values (${form.request},${index},${form.route},${tag('owner',owner)},${tag('passport',form.request,values.passport)},2,${data})
             on conflict (request_id,applicant_no) do update set form_version=2, consent_at=now(),
             encrypted_data=excluded.encrypted_data,passport_tag=excluded.passport_tag
             where applicant_intake.forms.form_version=1`;
@@ -109,7 +114,19 @@ export function applicantStorage(sql, secret) {
       return {...fields, phone:phone.phone, phoneCountryCode:phone.countryCode, phoneNumber:phone.nationalNumber};
     })};
   }
-  return {progress,save,readForBooking,readReadyRequest};
+  function sealChatDraft(form,owner,index,testOnly,values) {
+    return encrypt(form,index,owner,'chat-v1:'+testOnly,values);
+  }
+  function openChatDraft(form,owner,index,testOnly,bytes) {
+    const row={encrypted_data:bytes,applicant_no:index,form_version:'chat-v1:'+testOnly};
+    return JSON.parse(decrypt(form,owner,row).toString('utf8'));
+  }
+  async function passportInUse(form,index,passport) {
+    const [row]=await sql`select 1 from applicant_intake.forms where request_id=${form.request}
+      and passport_tag=${tag('passport',form.request,passport)} and applicant_no<>${index}`;
+    return Boolean(row);
+  }
+  return {progress,save,readForBooking,readReadyRequest,sealChatDraft,openChatDraft,passportInUse};
 }
 
 export function createProfileApi({sql,botToken,encryptionKey,now=Date.now,hosted=null}) {
