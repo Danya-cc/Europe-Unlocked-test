@@ -22,7 +22,7 @@ const common={sex:'F',firstName:'TEST',lastName:'PERSON',birthDate:'2000-02-01',
 const values={...common,russianName:'Тест Тест',franceVisasReference:'FRA123456'};
 before(async()=>{
   cluster=await temporaryPostgres();
-  for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../applicant/schema.sql'])
+  for (const path of ['../../../../supabase/migrations/20261201000200_booking_intake.sql','../../../../supabase/migrations/20261204000100_intake_routes.sql','../../../../supabase/migrations/20261207125056_france_visa_options.sql','../applicant/schema.sql'])
     await cluster.sql.unsafe(await readFile(new URL(path,import.meta.url),'utf8'));
   server=applicantServer({sql:cluster.sql,botToken:token,encryptionKey});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -33,7 +33,7 @@ test('real Telegram flow to private form, group, retries, encrypted rows and acc
   let id=0;
   const send=text=>handleUpdate(cluster.sql,{message_id:++id,from:{id:owner},chat:{id:owner,type:'private'},text},id,{url:'https://forms.example.com/',token});
   let result;
-  for (const text of ['/new','Москва','01.01.2079','02.01.2079','Любое время','2']) result=await send(text);
+  for (const text of ['/new','Москва','Краткосрочная виза','Другие краткосрочные визы','01.01.2079','02.01.2079','Любое время','2']) result=await send(text);
   const grant=new URL(result.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
   const post=(path,body)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({grant,initData:auth(owner),...body})});
   assert.equal((await post('/form',{initData:auth(owner+1)})).status,403);
@@ -89,6 +89,8 @@ test('legacy French drafts resume and discontinued routes cannot be submitted',a
       assert.match((await send('1')).text,/В каком городе/);
       await send('Екатеринбург');
     }
+    await send('Национальная виза');
+    await send('Другие долгосрочные визы');
     for(const t of ['01.01.2079','01.01.2079','Любое время','1']) await send(t);
     const rows=await db`select route,cities from booking_intake.requests where owner_id=${uid}`;
     assert.equal(rows.length,1);
