@@ -116,10 +116,18 @@ function cleanSlot({ city, date, time, places, category }) {
   return { city, date, time, places, category };
 }
 
-const polling = record => record.status === "searching" || record.status === "needs_action";
+const polling = record => record.status === "searching" ||
+  (record.status === "needs_action" && !record.criteria.intakeRequestId);
 
 function sameSlot(left, right) {
   return left && right && ["city", "date", "time", "places", "category"].every(field => left[field] === right[field]);
+}
+
+function sameApplicants(applicants, passports) {
+  if (!Array.isArray(passports) || passports.length !== applicants.length) return false;
+  const expected = applicants.map(person => passportKey(person.passport)).sort();
+  const actual = passports.map(passportKey).sort();
+  return expected.length > 0 && expected.every((passport, index) => passport && passport === actual[index]);
 }
 
 async function checkDocument(record, input) {
@@ -149,6 +157,16 @@ async function checkDocument(record, input) {
 function requireState(record, revision, states) {
   if (revision !== record.revision || !states.includes(record.status)) {
     throw new BookingError(409, "Заявка уже изменилась. Обновите карточку.");
+  }
+}
+
+async function officialDocument(record, result, applicants) {
+  if (result?.status !== "confirmed" || !sameApplicants(applicants, result.passports)) return null;
+  try {
+    return await checkDocument(record, result);
+  } catch (error) {
+    if (error instanceof BookingError) return null;
+    throw error;
   }
 }
 
@@ -210,7 +228,7 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     });
   }
 
-  async function book(owner, record, slot, checkedAt) {
+  async function processSlot(owner, record, slot, checkedAt) {
     const applicants = loadApplicants ? await loadApplicants(record) : record.criteria.applicants;
     requireValue(Array.isArray(applicants) && applicants.length === (record.criteria.people ?? record.criteria.applicants.length),
       "Проверьте заполненные анкеты всех участников.");
@@ -226,28 +244,36 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     let result;
     try {
       const forProvider = loadApplicants ? { ...locked, criteria: { ...locked.criteria, applicants } } : locked;
-      result = await externalCall(() => provider.book({ record: forProvider, slot, attemptKey: locked.id + ":" + locked.revision }));
+      const attempt = { record:forProvider, slot, attemptKey:locked.id + ":" + locked.revision };
+      // Customer applications always end at the visible review screen, including older auto-mode rows.
+      result = locked.criteria.intakeRequestId
+        ? await externalCall(() => provider.prepare(attempt))
+        : await externalCall(() => provider.book(attempt));
     } catch {
       return unknown();
     }
     if (result?.status === "unavailable" && result.bookingCreated === false) {
       return next("searching", slotTakenNote);
     }
+    if (locked.criteria.intakeRequestId) {
+      if (result?.status !== "awaiting_user" || !result.slot ||
+          !["city","date","time","category"].every(field => result.slot[field] === locked.slot[field]) ||
+          !sameApplicants(applicants, result.passports)) return unknown();
+      return next("needs_action", "Проверьте итоговую страницу VFS и лично нажмите последнюю кнопку в своём кабинете.");
+    }
     if (result?.status === "needs_action") {
       return next("uncertain", "Оператор запросил личное действие. Проверьте запись в официальном кабинете, затем приложите подтверждение или укажите, что записи нет.");
     }
-    if (result?.status !== "confirmed" || !Array.isArray(result.passports)) return unknown();
-    const expected = applicants.map(person => passportKey(person.passport)).sort();
-    const actual = result.passports.map(passportKey).sort();
-    if (expected.length !== actual.length || expected.some((p, i) => p !== actual[i])) return unknown();
-    let document;
-    try {
-      document = await checkDocument(locked, result);
-    } catch (error) {
-      if (!(error instanceof BookingError)) throw error;
-      return unknown();
-    }
-    return saveAndDeliver(owner, locked, document);
+    const document = await officialDocument(locked, result, applicants);
+    return document ? saveAndDeliver(owner, locked, document) : unknown();
+  }
+
+  async function receiveConfirmation(owner, id, revision, result) {
+    const record = await store.get(owner, id);
+    requireState(record, revision, ["needs_action", "uncertain"]);
+    if (!record.criteria.intakeRequestId || !record.slot || record.hasDocument || result?.status !== "confirmed") return record;
+    const document = await officialDocument(record, result, await loadApplicants(record));
+    return document ? saveAndDeliver(owner, record, document) : record;
   }
 
   async function search(owner, record, feed) {
@@ -267,14 +293,17 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     for (const { slot, checkedAt } of candidates) {
       if (record.note === slotTakenNote && sameSlot(record.slot, slot) &&
           Date.parse(checkedAt) <= Date.parse(record.checkedAt)) continue;
-      if (record.status === "searching" && criteria.mode === "auto" && typeof provider?.book === "function") {
+      const canPrepare = criteria.intakeRequestId && typeof provider?.prepare === "function";
+      const canBook = !criteria.intakeRequestId && criteria.mode === "auto" && typeof provider?.book === "function";
+      if (record.status === "searching" && (canPrepare || canBook)) {
         try {
-          return await book(owner, record, slot, checkedAt);
+          return await processSlot(owner, record, slot, checkedAt);
         } catch (error) {
           if (error?.code === "SLOT_CAPACITY") continue;
           throw error;
         }
       }
+      if (criteria.intakeRequestId) return record;
       const note = "Найдено подходящее окно. Откройте официальный кабинет, проверьте доступность и подтвердите запись.";
       const changed = !sameSlot(record.slot, slot);
       if (record.status === "needs_action" && !changed && record.checkedAt === checkedAt && record.note === note) return record;
@@ -338,7 +367,7 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     get: (owner, id) => store.get(owner, id),
     list: owner => store.list(owner),
     stop: (owner, id, revision) => store.stop(owner, id, revision),
-    tick, confirm, send, reconcileAbsent
+    tick, confirm, receiveConfirmation, send, reconcileAbsent
   };
   return Object.fromEntries(Object.entries(methods).map(([name, method]) => [name, publicMethod(method)]));
 }

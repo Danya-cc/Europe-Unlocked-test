@@ -106,7 +106,7 @@ test('provider fields and invalid dates, shared booking identity, no credential 
   assert.throws(()=>validate('de_visametric',{...values,expiresOn:''}));
 });
 
-test('completed intake reaches the operator only on an exact slot and delivers the verified original to its owner once',async()=>{
+test('intake prepares one matching slot, waits for personal submission and delivers the verified receipt once',async()=>{
   const db=cluster.sql, uid=54871, key=randomBytes(32).toString('base64');
   let messageId=0;
   const send=text=>handleUpdate(db,{message_id:++messageId,from:{id:uid},chat:{id:uid,type:'private'},text},messageId,
@@ -118,18 +118,28 @@ test('completed intake reaches the operator only on an exact slot and delivers t
   const grant=new URL(last.reply_markup.inline_keyboard[0][0].web_app.url).searchParams.get('form');
   const body={grant,initData:auth(uid),formVersion:2,consent:true};
   const first=await profile('save',{...body,index:1,values:common});
-  const searches=[];
+  const searches=[], calls=[], delivered=[];
+  let receipt=null, receiptChecks=0, submitCalls=0;
   const operator={environment:'live', async availableSlots(search,loadApplicants){
     searches.push(search);
     if (search.requestId === first.request) {
       assert.deepEqual((await loadApplicants()).map(p=>p.passport),['012345678','012345679']);
     }
     return offers;
-  }, async book(data) {
+  }, async prepare(data) {
     calls.push(data);
-    return {status:'confirmed',slot:{...data.slot},passports:data.applicants.map(p=>p.passport),reference:'TEST-ONLY-01',bytes};
+    return {status:'awaiting_user',requestId:data.requestId,slot:{...data.slot},passports:data.applicants.map(p=>p.passport)};
+  }, async readConfirmation({requestId,slot:expected}) {
+    receiptChecks++;
+    assert.equal(requestId,first.request);
+    assert.equal(expected.route,'fr_vfs');
+    assert.equal(expected.city,'perm');
+    assert.equal(expected.time,'12:30');
+    return receipt;
+  }, async book() {
+    submitCalls++;
+    throw new Error('Only the applicant can submit');
   }};
-  const calls=[], delivered=[];
   const instant=new Date('2081-01-01T03:00:00Z');
   const slot={route:'fr_vfs',appointmentType:'standard',city:'perm',category:'Краткосрочная виза',
     subcategory:'Красткосрочная виза с деловой или профессиональной целью',date:'2081-01-01',time:'12:30',places:2,
@@ -139,6 +149,7 @@ test('completed intake reaches the operator only on an exact slot and delivers t
   const bytes=Buffer.from(await document.save());
   const options={sql:db,profileKey:encryptionKey,bookingKey:key,operator,now:()=>instant,
     deliver:async(...args)=>{delivered.push(args);}};
+  await assert.rejects(runIntake({...options,operator:{...operator,prepare:undefined}}),/оператор/);
   await runIntake(options);
   assert.equal(calls.length,0);
   assert.equal(searches.length,0);
@@ -163,6 +174,26 @@ test('completed intake reaches the operator only on an exact slot and delivers t
   assert.equal(calls[0].applicants.length,2);
   assert.equal(calls[0].applicants[0].phoneCountryCode,'7');
   assert.equal(calls[0].applicants[1].passport,'012345679');
+  assert.equal(delivered.length,0);
+  assert.ok(receiptChecks>0);
+  assert.match((await send('/status')).text,/ждёт вашего нажатия/);
+  const searchCount=searches.length;
+  const confirmed={status:'confirmed',requestId:first.request,slot,passports:['012345678','012345679'],reference:'TEST-ONLY-01',bytes};
+  for (const change of [{requestId:'another-request'},{slot:{...slot,time:'12:00'}},
+    {slot:{...slot,subcategory:'Другие краткосрочные визы'}},{passports:['012345678','000000000']},
+    {bytes:undefined},{reference:''}]) {
+    receipt={...confirmed,...change};
+    await runIntake(options);
+  }
+  assert.equal(delivered.length,0);
+  assert.match((await send('/status')).text,/ждёт вашего нажатия/);
+  // The applicant has now submitted in VFS. Its receipt becomes available to the read-only adapter.
+  receipt=confirmed;
+  await Promise.all([runIntake(options),runIntake(options)]);
+  await runIntake(options);
+  assert.equal(submitCalls,0);
+  assert.equal(calls.length,1);
+  assert.equal(searches.length,searchCount);
   assert.equal(delivered.length,1);
   assert.equal(delivered[0][0],String(uid));
   assert.deepEqual(Buffer.from(delivered[0][1]),bytes);

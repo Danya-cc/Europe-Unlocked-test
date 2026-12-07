@@ -53,7 +53,8 @@ function bookingProgress(row) {
   if (row.profiles_test_only) return 'Тестовые анкеты готовы. Визит в VFS не оформлен.';
   if (row.has_document) return row.booking_status === 'delivered'
     ? 'Запись подтверждена VFS. Документ отправлен в этот чат.' : 'Запись подтверждена VFS. Документ сохранён.';
-  if (row.booking_status === 'attempting') return 'Окно найдено. Ожидаем результат оформления от VFS.';
+  if (row.booking_status === 'attempting') return 'Подходящее время найдено. Готовим итоговую страницу VFS.';
+  if (row.booking_status === 'needs_action') return 'Заявка ждёт вашего нажатия. Проверьте дату, время и сборы на итоговой странице VFS. Последнюю кнопку нажимаете вы.';
   if (row.booking_status === 'uncertain') return 'Нужно сверить результат с VFS. Повторная отправка приостановлена.';
   if (row.booking_status === 'searching') return 'Идёт подбор подходящего времени. Визит ещё не подтверждён.';
   if (row.booking_status === 'expired') return 'Период поиска завершён.';

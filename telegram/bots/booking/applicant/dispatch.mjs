@@ -3,10 +3,23 @@ import { createBookingService, freshCheck, searchPeriodOpen, validDate } from ".
 import { createStore } from "../store.mjs";
 import { applicantStorage } from "./api.mjs";
 
+const appointmentType = subcategory => subcategory.startsWith("PRIME TIME (") ? "prime-time" : "standard";
+
+function reviewedResult(result, status, requestId, expected, slotCategory) {
+  const verified = result?.slot;
+  if (result?.status !== status || String(result.requestId) !== requestId || !Array.isArray(result.passports) ||
+      !verified || !["route","appointmentType","category","subcategory","city","date","time"]
+        .every(field => verified[field] === expected[field])) return null;
+  // The final screen identifies the booked group. The calendar's remaining capacity may have changed.
+  const {city,date,time} = verified;
+  return {...result, slot:{city,date,time,places:result.passports.length,category:slotCategory}};
+}
+
 // The trusted operator sends an actual appointment time, including capacity and the
 // exact VFS menu labels. A nearest-date hint cannot enter the booking flow.
 export function intakeDispatcher({ sql, profileKey, bookingKey, operator, deliver, now = () => new Date() }) {
-  if (!["live", "sandbox"].includes(operator?.environment) || typeof operator.book !== "function" ||
+  if (!["live", "sandbox"].includes(operator?.environment) || typeof operator.prepare !== "function" ||
+      typeof operator.readConfirmation !== "function" ||
       typeof deliver !== "function") throw new Error("Нужен настроенный оператор записи и получатель подтверждений.");
   const testOnly = operator.environment === "sandbox";
   const profiles = applicantStorage(sql, profileKey);
@@ -26,15 +39,28 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
     const pending = await sql`select r.id::text, r.owner_id::text, a.id as booking_id, a.revision, a.status
       from booking_intake.profile_handoff r
       join booking_private.applications a on a.owner_id='fr-intake:' || r.id::text and a.request_key='fr_vfs'
-      where r.profiles_test_only=${testOnly} and a.status in ('attempting','confirmed','delivering')`;
+      where r.profiles_test_only=${testOnly} and (a.status in ('attempting','needs_action','confirmed','delivering')
+        or (a.status='uncertain' and a.document is null))`;
     for (const row of pending) {
-      const service = createBookingService({store, deliver:recipient(row), now});
+      const service = createBookingService({store, deliver:recipient(row), loadApplicants:() => applicants(row.id), now});
       const owner = "fr-intake:" + row.id;
-      if (row.status === "confirmed") {
-        try { await service.send(owner, row.booking_id, row.revision); }
-        catch (error) { if (error.status !== 409) throw error; }
-      } else {
-        await service.tick(owner);
+      try {
+        if (row.status === "needs_action" || row.status === "uncertain") {
+          const record = await store.get(owner, row.booking_id);
+          if (record.revision !== row.revision || record.hasDocument || !record.slot) continue;
+          const {city,date,time} = record.slot;
+          const {visaCategory:category,visaSubcategory:subcategory,slotCategory} = record.criteria;
+          const expected = {route:"fr_vfs", city,date,time,category,subcategory,appointmentType:appointmentType(subcategory)};
+          const receipt = await operator.readConfirmation({requestId:row.id,slot:{...expected}});
+          const verified = reviewedResult(receipt, "confirmed", row.id, expected, slotCategory);
+          if (verified) await service.receiveConfirmation(owner, record.id, record.revision, verified);
+        } else if (row.status === "confirmed") {
+          await service.send(owner, row.booking_id, row.revision);
+        } else {
+          await service.tick(owner);
+        }
+      } catch (error) {
+        if (error.status !== 409) throw error;
       }
     }
   }
@@ -53,7 +79,7 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
 
   async function onSlot(requestId, offer) {
     if (typeof offer?.subcategory !== "string") return;
-    const expectedType = offer.subcategory.startsWith("PRIME TIME (") ? "prime-time" : "standard";
+    const expectedType = appointmentType(offer.subcategory);
     if (offer.route !== "fr_vfs" || offer.appointmentType !== expectedType ||
         (offer.requestId !== undefined && String(offer.requestId) !== requestId) ||
         !Object.hasOwn(cities, offer.city) || !validDate(offer.date) ||
@@ -81,20 +107,17 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
     const criteria = {
       intakeRequestId:row.id, cities:row.cities, visaCategory:offer.category, visaSubcategory:offer.subcategory,
       slotCategory, people:row.people, dateFrom:row.date_from, dateTo:row.date_to,
-      timeFrom:row.time_from, timeTo:row.time_to, weekdays:[1,2,3,4,5,6,7], excludedDates:[], mode:"auto",
+      timeFrom:row.time_from, timeTo:row.time_to, weekdays:[1,2,3,4,5,6,7], excludedDates:[], mode:"review",
     };
     const record = await store.create(owner, criteria, "fr_vfs");
     if (record.status !== "searching") return record.status;
     const service = createBookingService({
       store:{...store, readFeed:async () => [snapshot]}, now,
       loadApplicants:() => applicants(row.id),
-      provider:{book:async ({record:current, attemptKey}) => {
-        const result = await operator.book({requestId:row.id, slot:{...offer}, applicants:current.criteria.applicants, attemptKey});
-        if (result?.status !== "confirmed") return result;
-        const verified = result.slot;
-        if (verified?.route !== offer.route || verified.appointmentType !== offer.appointmentType ||
-            verified.category !== offer.category || verified.subcategory !== offer.subcategory) return {status:"uncertain"};
-        return {...result, slot:{...verified, category:slotCategory}};
+      provider:{prepare:async ({record:current, attemptKey}) => {
+        const result = await operator.prepare({requestId:row.id, slot:{...offer}, applicants:current.criteria.applicants, attemptKey});
+        if (result?.status === "unavailable") return result;
+        return reviewedResult(result, "awaiting_user", row.id, offer, slotCategory);
       }},
       deliver:recipient(row),
     });

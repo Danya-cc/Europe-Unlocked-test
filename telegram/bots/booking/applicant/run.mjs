@@ -24,8 +24,9 @@ async function main() {
   const path = env.BOOKING_PROVIDER_MODULE?.trim();
   if (!path || !isAbsolute(path)) throw new Error("Укажите локальный модуль оператора VFS.");
   const operator = (await import(pathToFileURL(path).href)).default?.intake;
-  if (operator?.environment !== "live" || typeof operator.book !== "function" || typeof operator.availableSlots !== "function") {
-    throw new Error("Рабочий интерфейс оператора VFS для записи клиентов не подключён.");
+  if (operator?.environment !== "live" || typeof operator.availableSlots !== "function" ||
+      typeof operator.prepare !== "function" || typeof operator.readConfirmation !== "function") {
+    throw new Error("Подключите подготовку записи до личного подтверждения и чтение результата VFS.");
   }
   if (!env.BOOKING_DATABASE_URL || !env.BOOKING_ENCRYPTION_KEY || !env.BOOKING_INTAKE_BOT_TOKEN) {
     throw new Error("Не настроено хранилище или Telegram для заявителей.");

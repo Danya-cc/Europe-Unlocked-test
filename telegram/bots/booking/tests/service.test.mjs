@@ -65,13 +65,28 @@ function harness({ provider, deliver = async () => {} } = {}) {
     readFeed() { if (feed instanceof Error) throw feed; return feed; }
   };
   const options = { store, provider, deliver, now: () => clock };
-  return { service: createBookingService(options), restart: () => createBookingService(options),
+  return { store, service: createBookingService(options), restart: () => createBookingService(options),
     clock: value => { clock = new Date(value); }, feed: value => { feed = value; } };
 }
 
 function snapshot(city, slots, checkedAt = start) {
   return { city, category: "tourism-standard", checkedAt, slots };
 }
+
+test("an older automatic customer request cannot submit or deliver a receipt from preparation", async () => {
+  let submits = 0, preparations = 0, documents = 0;
+  const provider = { book: async () => { submits++; return complete; } };
+  const h = harness({ provider, deliver: async () => { documents++; } });
+  h.store.create(owner, { ...criteria, intakeRequestId: "old-request" }, "fr_vfs");
+  h.feed([snapshot(slot.city, [slot])]);
+  assert.equal((await h.service.tick(owner))[0].status, "searching");
+  provider.prepare = async () => { preparations++; return complete; };
+  assert.equal((await h.service.tick(owner))[0].status, "uncertain");
+  assert.equal((await h.restart().tick(owner))[0].hasDocument, false);
+  assert.equal(submits, 0);
+  assert.equal(preparations, 1);
+  assert.equal(documents, 0);
+});
 
 test("an explicitly rejected slot waits for a new offer, and an ambiguous second attempt is never replayed", async () => {
   let attempts = 0;
