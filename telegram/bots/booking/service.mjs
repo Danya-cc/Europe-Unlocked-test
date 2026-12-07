@@ -1,6 +1,6 @@
 import { PDFDocument } from "pdf-lib";
 
-export const VFS_LOGIN = "https://visa.vfsglobal.com/rus/ru/fra/dashboard";
+export { vfsDashboard as VFS_LOGIN } from "../../../supabase/functions/booking-telegram/launch.mjs";
 
 const zones = new Map([["moscow", "Europe/Moscow"], ["spb", "Europe/Moscow"], ["ekb", "Asia/Yekaterinburg"]]);
 const clocks = new Map([...new Set(zones.values())].map(timeZone => [timeZone, new Intl.DateTimeFormat("sv-SE", {

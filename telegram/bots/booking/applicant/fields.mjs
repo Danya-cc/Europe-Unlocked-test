@@ -1,7 +1,10 @@
+import { parsePhoneNumberFromString } from 'libphonenumber-js/min';
+
 // The route is authenticated by the bot. Only fields in this catalogue are accepted.
 const common = ['lastName','firstName','russianName','sex','birthDate','passport','expiresOn','nationality','email','phone'];
+const france = ['firstName','lastName','sex','birthDate','nationality','passport','expiresOn','phone','email'];
 const byRoute = {
-  fr_vfs: ['franceVisasReference'],
+  fr_vfs: [],
   de_visametric: ['residenceCity','travelFrom','travelTo','serviceLevel','additionalPhone'],
   it_vms: ['issuedOn','issuedBy','documentType','birthPlace','birthCountry','travelFrom','travelTo','homeAddress','occupation','employer','accommodation','expenses','previousBiometrics','submitter','contractName','contractDocument'],
   it_almaviva: ['travelFrom','destinationCity'],
@@ -29,16 +32,27 @@ const definitions = {
 export function fieldsFor(route) {
   const optional = new Set(['franceVisasReference','employer','previousBiometrics','contractDocument','contractName','submitter','additionalPhone']);
   if (!Object.hasOwn(byRoute,route)) throw new Error('Unknown route');
-  return [...common,...byRoute[route]].map(key=>{
+  const keys = route === 'fr_vfs' ? france : [...common,...byRoute[route]];
+  return keys.map(key=>{
     const [label,type='text',options] = definitions[key];
+    if (route === 'fr_vfs' && key === 'sex') return {key,label,type:'select',options:['Мужской','Женский','X'],required:true};
     return {key,label,type,options,required:!optional.has(key)};
   });
 }
+
+export function phoneParts(value) {
+  const phone = parsePhoneNumberFromString(value, {extract:false});
+  if (!phone || !phone.isPossible() || phone.ext) return null;
+  return {phone:phone.number, countryCode:phone.countryCallingCode, nationalNumber:phone.nationalNumber};
+}
+
 export function validate(route,input,now = new Date()) {
   const fail = label=>{throw Object.assign(new Error('Проверьте поле «'+label+'».'),{status:400});};
   if (!input || Array.isArray(input) || typeof input !== 'object') fail('Анкета');
   const fields = fieldsFor(route);
-  if (Object.keys(input).some(key=>!fields.some(field=>field.key===key))) fail('Анкета');
+  // An already open v2 client can still submit its old French form.
+  const legacy = route === 'fr_vfs' ? ['russianName','franceVisasReference'] : [];
+  if (Object.keys(input).some(key=>!legacy.includes(key) && !fields.some(field=>field.key===key))) fail('Анкета');
   const result = {};
   for (const {key,label,type,options,required} of fields) {
     if (input[key] != null && typeof input[key] !== 'string') fail(label);
@@ -56,6 +70,15 @@ export function validate(route,input,now = new Date()) {
     if (['firstName','lastName'].includes(key) && !/^[\p{Script=Latin}][\p{Script=Latin}\p{M} .’'-]*$/u.test(value)) fail(label);
     if (type==='email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) fail(label);
     if (type==='tel' && !/^\+\d{7,15}$/.test(value.replace(/[ ()-]/g,''))) fail(label);
+    if (route === 'fr_vfs' && key === 'phone') {
+      const parts = phoneParts(value);
+      if (!parts) fail(label);
+      value = parts.phone;
+    }
+    if (route === 'fr_vfs' && key === 'sex') {
+      const markers = {m:'Мужской', male:'Мужской', f:'Женский', female:'Женский', x:'X', мужской:'Мужской', женский:'Женский'};
+      value = markers[value.toLowerCase()] ?? value;
+    }
     if (options && !options.includes(value)) fail(label);
     result[key]=value;
   }

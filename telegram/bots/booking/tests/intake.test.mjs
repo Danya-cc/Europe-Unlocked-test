@@ -12,6 +12,7 @@ before(async () => {
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261204000100_intake_routes.sql', import.meta.url), 'utf8'));
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261206193341_expand_french_intake_cities.sql', import.meta.url), 'utf8'));
   await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261207125056_france_visa_options.sql', import.meta.url), 'utf8'));
+  await sql.unsafe(readFileSync(new URL('../../../../supabase/migrations/20261207133109_applicant_profile_handoff.sql', import.meta.url), 'utf8'));
 });
 after(async () => { await cluster?.close(); });
 

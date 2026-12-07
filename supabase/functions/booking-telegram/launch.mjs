@@ -5,6 +5,9 @@ export const routes = {
   fr_vfs: 'Франция · VFS Global',
 };
 
+export const profilePage = 'https://danya-cc.github.io/europe-unlocked-form/';
+export const vfsDashboard = 'https://visa.vfsglobal.com/rus/ru/fra/dashboard';
+
 function signature(token, owner, payload) {
   return createHmac('sha256', token).update('booking-profile-v1\n' + owner + '\n' + payload).digest('hex');
 }
@@ -14,7 +17,8 @@ export function formButton(config, owner, row, now = Date.now()) {
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid profile origin');
   const payload = [row.id,row.route,row.people,Math.floor(now/1000)+3600].join('.');
   url.searchParams.set('form', payload + '.' + signature(config.token,owner,payload));
-  return {text:'Анкета №' + row.id,web_app:{url:url.href}};
+  const action = row.profiles_ready_at ? 'Открыть заявку' : 'Заполнить анкету';
+  return {text:action + ' №' + row.id,web_app:{url:url.href}};
 }
 export function verifyForm(token, owner, value, now = Date.now()) {
   if (typeof value !== 'string' || value.length > 200) return null;

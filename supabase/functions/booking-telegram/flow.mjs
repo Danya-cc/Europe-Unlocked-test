@@ -1,25 +1,6 @@
 import { formButton, routes } from './launch.mjs';
 
-const cities = {
-  moscow: { name: 'Москва', zone: 'Europe/Moscow' },
-  spb: { name: 'Санкт-Петербург', zone: 'Europe/Moscow' },
-  ekb: { name: 'Екатеринбург', zone: 'Asia/Yekaterinburg' },
-  vladivostok: { name: 'Владивосток', zone: 'Asia/Vladivostok' },
-  irkutsk: { name: 'Иркутск', zone: 'Asia/Irkutsk' },
-  kazan: { name: 'Казань', zone: 'Europe/Moscow' },
-  kaliningrad: { name: 'Калининград', zone: 'Europe/Kaliningrad' },
-  krasnodar: { name: 'Краснодар', zone: 'Europe/Moscow' },
-  krasnoyarsk: { name: 'Красноярск', zone: 'Asia/Krasnoyarsk' },
-  nizhny_novgorod: { name: 'Нижний Новгород', zone: 'Europe/Moscow' },
-  novosibirsk: { name: 'Новосибирск', zone: 'Asia/Novosibirsk' },
-  omsk: { name: 'Омск', zone: 'Asia/Omsk' },
-  perm: { name: 'Пермь', zone: 'Asia/Yekaterinburg' },
-  rostov_on_don: { name: 'Ростов-на-Дону', zone: 'Europe/Moscow' },
-  samara: { name: 'Самара', zone: 'Europe/Samara' },
-  saratov: { name: 'Саратов', zone: 'Europe/Saratov' },
-  ufa: { name: 'Уфа', zone: 'Asia/Yekaterinburg' },
-  khabarovsk: { name: 'Хабаровск', zone: 'Asia/Vladivostok' },
-};
+import { cities } from './cities.mjs';
 const visaCategories = ['Краткосрочная виза', 'Национальная виза'];
 const cityCodes = Object.keys(cities);
 const cityKeyboard = [];
@@ -29,11 +10,10 @@ for (let i = 0; i < cityCodes.length; i += 2) {
 cityKeyboard.push(['Все города']);
 const home = [['Новая заявка', 'Мои заявки']];
 const cancel = ['Отменить черновик'];
-const savingStatus = 'Заявка ожидает подключения календаря визового центра. Записи на приём пока нет.';
 function withForms(result, config, owner, rows) {
-  const buttons = rows.map(row => formButton(config,owner,row)).filter(Boolean);
+  const buttons = rows.filter(row => row.category).map(row => formButton(config,owner,row)).filter(Boolean);
   if (!buttons.length) return result;
-  return {text:result.text + '\n\nОткройте анкету нужной заявки. Паспорт вводится только в форме. Команды: /new и /status.',
+  return {text:result.text + '\n\nАнкета открывается кнопкой под сообщением. Новую ссылку выдаёт /status.',
     reply_markup:{inline_keyboard:buttons.map(button=>[button])}};
 }
 function answer(text, keyboard = home) {
@@ -49,7 +29,7 @@ function prompt(draft, error = '', options = []) {
     from: 'С какой даты вам удобно прийти? Введите дату в формате ДД.ММ.ГГГГ.',
     to: 'До какой даты включительно вам удобно прийти? Введите ДД.ММ.ГГГГ.',
     hours: 'В какие часы вы можете прийти? Укажите диапазон, например 09:30-16:00. Время местное для каждого города.',
-    people: 'Сколько человек должны попасть на один приём? Введите целое число. После этого заявка будет сохранена.',
+    people: 'Сколько человек должны попасть на один приём? Затем заполните отдельную анкету на каждого.',
   };
   const choices = {city:cityKeyboard, category:visaCategories.map(name => [name]), subcategory:options.map(option => [option.button_label]), hours:[['Любое время']], people:[['1','2','3','4']]};
   return answer(lead + questions[draft.step], [...(choices[draft.step] || []),cancel]);
@@ -67,10 +47,14 @@ function today(zone) {
   return value('year') + '-' + value('month') + '-' + value('day');
 }
 const readableDate = iso => iso.split('-').reverse().join('.');
-function summary(id, row) {
-  return 'Заявка №' + id + ' · ' + routes[row.route || 'fr_vfs'] + ' · ' + row.cities.map(code=>cities[code].name).join(', ') + '\n' +
+function summary(id, row, compact = false) {
+  const centres = compact && row.cities.length > 2 ? row.cities.slice(0,2).map(code=>cities[code].name).join(', ') + ' и ещё ' + (row.cities.length-2) : row.cities.map(code=>cities[code].name).join(', ');
+  const progress = !row.category ? 'Для оформления создайте новую заявку с категорией через /new.' : row.profiles_ready_at
+    ? (row.profiles_test_only ? 'Тестовые анкеты готовы.' : 'Анкеты готовы к оформлению.') + ' Визит ещё не подтверждён.'
+    : 'Заполнено анкет: ' + (row.profiles_saved || 0) + ' из ' + row.people + '.';
+  return 'Заявка №' + id + ' · ' + routes[row.route || 'fr_vfs'] + ' · ' + centres + '\n' +
     (row.category ? row.category + ' · ' + row.button_label : 'Категория визы не указана') + '\n' +
-    readableDate(row.first) + ' — ' + readableDate(row.last) + ', ' + row.start + '–' + row.end + '\nЧеловек: ' + row.people;
+    readableDate(row.first) + ' — ' + readableDate(row.last) + ', ' + row.start + '–' + row.end + '\nЧеловек: ' + row.people + '\n' + progress;
 }
 
 async function conversation(tx, owner, text, draft, config) {
@@ -106,10 +90,12 @@ async function conversation(tx, owner, text, draft, config) {
   }
   if (text === 'Мои заявки' || text === '/status') {
     const rows = await tx`select r.id,cities,route,v.category,v.button_label,date_from::text as first,date_to::text as last,
-      to_char(time_from,'HH24:MI') as start,to_char(time_to,'HH24:MI') as "end",people
+      to_char(time_from,'HH24:MI') as start,to_char(time_to,'HH24:MI') as "end",people,profiles_saved,profiles_ready_at,profiles_test_only
       from booking_intake.requests r left join booking_intake.france_visa_options v on v.id=r.visa_option_id
       where owner_id=${owner} and route='fr_vfs' order by r.id desc limit 10`;
-    const body = rows.length ? 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row)).join('\n\n') + '\n\n' + savingStatus : 'Сохранённых заявок пока нет.';
+    let body = rows.length ? 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row)).join('\n\n') : 'Сохранённых заявок пока нет.';
+    if (body.length > 3700) body = 'Последние заявки\n\n' + rows.map(row=>summary(row.id,row,true)).join('\n\n');
+    if (draft && rows.length && config?.url) return withForms(answer(body+'\n\nПродолжить черновик можно через /new.'),config,owner,rows);
     return draft ? showPrompt(draft,body) : withForms(answer(body),config,owner,rows);
   }
   if (text === cancel[0] || text === '/cancel') return draft ? saveDraft(null) : answer('Открытого черновика нет.');
@@ -157,7 +143,7 @@ async function conversation(tx, owner, text, draft, config) {
         values (${owner},${tx.array(draft.cities)},${draft.first},${draft.last},${draft.start},${draft.end},${people},${route},${draft.visaOptionId}) returning id`;
       await saveDraft(null);
       const saved = {...draft,id:row.id,route,people};
-      return withForms(answer('Заявка сохранена.\n' + summary(row.id,saved) + '\n\n' + savingStatus),config,owner,[saved]);
+      return withForms(answer('Заявка сохранена.\n' + summary(row.id,saved)),config,owner,[saved]);
     }
     default: throw new Error('Invalid intake state');
   }
