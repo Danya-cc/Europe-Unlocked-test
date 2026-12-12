@@ -54,10 +54,10 @@ export async function temporaryPostgres() {
     sql = postgres({ host: "127.0.0.1", port, database: "postgres", username: user, password, max: 6, onnotice() {} });
     await sql.unsafe("create role anon; create role authenticated; create schema posting");
     const migrations = new URL("../../../../supabase/migrations/", import.meta.url);
-    for (const filename of ["20261130152313_dates_catalog_and_cards.sql", "20261201000100_private_booking.sql"]) {
+    for (const filename of ["20261130152313_dates_catalog_and_cards.sql", "20261207144250_private_booking.sql"]) {
       await sql.unsafe(readFileSync(new URL(filename, migrations), "utf8"));
     }
-    return { sql, close };
+    return { sql, close, port };
   } catch (err) {
     const detail = !started && existsSync(log) ? readFileSync(log, "utf8").slice(-2000) : "";
     await close();

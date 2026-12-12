@@ -11,3 +11,5 @@
 .autopilot/serve.*
 
 node_modules/
+/telegram/bots/booking/**/auth.json
+/telegram/bots/booking/**/ready.png

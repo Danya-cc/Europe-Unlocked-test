@@ -3,6 +3,7 @@ import { createBookingService, feedLifetime, freshCheck, searchPeriodOpen, valid
 import { createStore } from "../store.mjs";
 import { applicantStorage } from "./api.mjs";
 import { appointmentType } from "./calendar.mjs";
+import { logFailure } from "./worker_runtime.mjs";
 
 function reviewedResult(result, status, requestId, expected, slotCategory) {
   const verified = result?.slot;
@@ -36,7 +37,8 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
 
   async function alertApplicant(row, record) {
     if (!notifyReview || record.status !== "needs_action" || !record.slot) return;
-    const claimed = await sql`update booking_intake.requests r set review_notice_claimed_at=clock_timestamp()
+    const whoReviews = operator.singleAccount ? sql`, review_by_operator=true` : sql``;
+    const claimed = await sql`update booking_intake.requests r set review_notice_claimed_at=clock_timestamp() ${whoReviews}
       where r.id=${row.id} and r.owner_id=${row.owner_id} and r.review_notice_claimed_at is null
         and exists (select 1 from booking_private.applications a where a.id=${record.id} and a.status='needs_action')
       returning r.id`;
@@ -66,7 +68,13 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
           const {city,date,time} = record.slot;
           const {visaCategory:category,visaSubcategory:subcategory,slotCategory} = record.criteria;
           const expected = {route:"fr_vfs", city,date,time,category,subcategory,appointmentType:appointmentType(subcategory)};
-          const receipt = await operator.readConfirmation({requestId:row.id,slot:{...expected}});
+          let receipt;
+          try {
+            receipt = await operator.readConfirmation({requestId:row.id,slot:{...expected}});
+          } catch (error) {
+            // The owner can still review an already prepared form while receipt lookup is offline.
+            logFailure("Не удалось проверить официальный документ VFS.", error);
+          }
           const verified = reviewedResult(receipt, "confirmed", row.id, expected, slotCategory);
           const current = verified ? await service.receiveConfirmation(owner, record.id, record.revision, verified) : record;
           await alertApplicant(row, current);
@@ -76,7 +84,7 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
           await service.tick(owner);
         }
       } catch (error) {
-        if (error.status !== 409) throw error;
+        if (error?.status !== 409) logFailure("Не удалось проверить одну из ожидающих заявок.", error);
       }
     }
   }
@@ -95,7 +103,7 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
       order by c.profiles_ready_at, c.request_id, c.visit_date, (c.visit_time is null or c.places is null), c.visit_time, c.signal_id`;
   }
 
-  async function onSlot(signal, offer) {
+  async function onSlot(signal, offer, prepare = data => operator.prepare(data)) {
     const {requestId} = signal;
     if (typeof offer?.subcategory !== "string") return;
     const expectedType = appointmentType(offer.subcategory);
@@ -120,7 +128,8 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
     if (!row) return;
     const slotCategory = JSON.stringify([operator.environment, offer.category, offer.subcategory]);
     const slot = {city:offer.city, date:offer.date, time:offer.time, places:offer.places, category:slotCategory};
-    const snapshot = {city:offer.city, category:slotCategory, checkedAt:offer.checkedAt, slots:[slot], complete:false, calendarSignal:signal};
+    const snapshot = {city:offer.city, category:slotCategory, checkedAt:offer.checkedAt, slots:[slot], complete:false,
+      calendarSignal:signal.signalId ? signal : undefined};
     // The customer's request has its own store namespace, isolated from the owner's cabinet.
     const owner = "fr-intake:" + row.id;
     const criteria = {
@@ -133,8 +142,8 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
     const service = createBookingService({
       store:{...store, readFeed:async () => [snapshot]}, now,
       loadApplicants:() => applicants(row.id),
-      provider:{prepare:async ({record:current, attemptKey}) => {
-        const result = await operator.prepare({requestId:row.id, slot:{...offer}, applicants:current.criteria.applicants, attemptKey});
+      provider:{prepareTimeoutMs:operator.prepareTimeoutMs, prepare:async ({record:current, attemptKey, signal}) => {
+        const result = await prepare({requestId:row.id, slot:{...offer}, applicants:current.criteria.applicants, attemptKey, signal});
         if (result?.status === "unavailable") return result;
         return reviewedResult(result, "awaiting_user", row.id, offer, slotCategory);
       }},
@@ -145,34 +154,112 @@ export function intakeDispatcher({ sql, profileKey, bookingKey, operator, delive
     return updated.status;
   }
 
-  async function processSignals() {
-    for (const signal of await calendarCandidates()) {
-      const {requestId,city,category,subcategory,date,time,places,checkedAt} = signal;
-      if (!freshCheck(checkedAt, now()) || !searchPeriodOpen({cities:[city],dateTo:date,timeTo:time || signal.timeTo}, now())) continue;
-      const route = "fr_vfs", type = appointmentType(subcategory);
-      if (time && places) {
-        await onSlot(signal, {route,city,category,subcategory,date,time,places,checkedAt,appointmentType:type});
-        continue;
+  async function processSignal(signal) {
+    const {requestId,city,category,subcategory,date,time,places,checkedAt} = signal;
+    if (!freshCheck(checkedAt, now()) || !searchPeriodOpen({cities:[city],dateTo:date,timeTo:time || signal.timeTo}, now())) return;
+    const route = "fr_vfs", type = appointmentType(subcategory);
+    if (time && places) {
+      await onSlot(signal, {route,city,category,subcategory,date,time,places,checkedAt,appointmentType:type});
+      return;
+    }
+    if (!operator.inspectVisit && typeof operator.availableSlots !== "function") return;
+    const claim = await sql`insert into booking_intake.france_calendar_lookups as old (request_id,signal_id,checked_at)
+      select c.request_id,c.signal_id,c.checked_at from booking_intake.france_calendar_candidates c
+      where c.request_id=${requestId} and c.signal_id=${signal.signalId} and c.checked_at=${checkedAt}
+        and not exists (select 1 from booking_private.applications a where a.owner_id='fr-intake:' || c.request_id::text
+          and a.request_key='fr_vfs' and a.status <> 'searching')
+      on conflict (request_id,signal_id) do update set checked_at=excluded.checked_at
+        where old.checked_at < excluded.checked_at returning request_id`;
+    if (!claim.length) return;
+    const search = {route,cities:[city],category,subcategory,people:signal.people,dateFrom:date,dateTo:date,
+      timeFrom:time || signal.timeFrom,timeTo:time || signal.timeTo};
+    try {
+      if (operator.inspectVisit) {
+        return await inspectRequest(requestId, city, signal);
       }
-      // A day or a time without capacity can only trigger a personal calendar check.
-      if (typeof operator.availableSlots !== "function") continue;
-      const claim = await sql`insert into booking_intake.france_calendar_lookups as old (request_id,signal_id,checked_at)
-        select c.request_id,c.signal_id,c.checked_at from booking_intake.france_calendar_candidates c
-        where c.request_id=${requestId} and c.signal_id=${signal.signalId} and c.checked_at=${checkedAt}
-          and not exists (select 1 from booking_private.applications a where a.owner_id='fr-intake:' || c.request_id::text
-            and a.request_key='fr_vfs' and a.status <> 'searching')
-        on conflict (request_id,signal_id) do update set checked_at=excluded.checked_at
-          where old.checked_at < excluded.checked_at returning request_id`;
-      if (!claim.length) continue;
-      const search = {requestId,route,cities:[city],category,subcategory,people:signal.people,dateFrom:date,dateTo:date,
-        timeFrom:time || signal.timeFrom,timeTo:time || signal.timeTo};
-      for await (const slot of await operator.availableSlots(search, () => applicants(requestId))) {
+      for await (const slot of await operator.availableSlots(search)) {
         if (slot?.city !== city || slot.date !== date || (time && slot.time !== time) ||
             slot.category !== category || slot.subcategory !== subcategory || slot.appointmentType !== type) continue;
         const status = await onSlot(signal, slot);
         if (status && status !== "searching") break;
       }
+    } catch (error) {
+      // A failed lookup can be retried while the same observation is still fresh.
+      // Never remove a claim for a newer observation.
+      await sql`delete from booking_intake.france_calendar_lookups
+        where request_id=${requestId} and signal_id=${signal.signalId} and checked_at=${checkedAt}`;
+      throw error;
     }
   }
-  return {processSignals, recover};
+
+  async function processSignals() {
+    if (operator.isBusy?.()) return;
+    for (const signal of await calendarCandidates()) {
+      if (operator.isBusy?.()) break;
+      try {
+        await processSignal(signal);
+      } catch (error) {
+        if (error?.status !== 409) logFailure("Не удалось обработать одно из совпадений календаря.", error);
+      }
+    }
+  }
+  async function inspectRequest(requestId, city, observation, owner = null) {
+    if (!Object.hasOwn(cities, city) || !/^[1-9]\d*$/.test(String(requestId))) throw new Error("Неверная заявка или город.");
+    if (operator.isBusy?.()) return "busy";
+    const [request] = await sql`select r.id::text as "requestId", r.category, r.subcategory, r.people,
+        r.date_from::text as "dateFrom", r.date_to::text as "dateTo",
+        to_char(r.time_from,'HH24:MI') as "timeFrom", to_char(r.time_to,'HH24:MI') as "timeTo"
+      from booking_intake.profile_handoff r
+      where r.id=${requestId} and r.profiles_test_only=${testOnly} and ${city}=any(r.cities)
+        and (${owner}::bigint is null or r.owner_id=${owner})
+        and not exists (select 1 from booking_private.applications a where a.owner_id='fr-intake:' || r.id::text
+          and a.request_key='fr_vfs' and a.status <> 'searching')`;
+    if (!request || !searchPeriodOpen({cities:[city],dateTo:request.dateTo,timeTo:request.timeTo}, now())) return "ineligible";
+    const search = {...request,city,route:"fr_vfs",appointmentType:appointmentType(request.subcategory)};
+    if (observation) {
+      if (observation.date < search.dateFrom || observation.date > search.dateTo) return "ineligible";
+      search.dateFrom = search.dateTo = observation.date;
+      if (observation.time) search.timeFrom = search.timeTo = observation.time;
+      await sql`insert into booking_intake.france_visit_checks(request_id,city,started_at)
+        values (${request.requestId},${city},${now().toISOString()})
+        on conflict (request_id,city) do update set started_at=greatest(booking_intake.france_visit_checks.started_at,excluded.started_at)`;
+    }
+    return operator.inspectVisit({
+      search, loadGroup:() => applicants(request.requestId),
+      offerTime:({date,time}, prepare) => {
+        if (!validDate(date) || !validTime(time) || date < search.dateFrom || date > search.dateTo ||
+            time < search.timeFrom || time > search.timeTo) return;
+        // VFS offered this time in the session of this exact saved group. Never broadcast its capacity.
+        const offer = {route:search.route,city,category:search.category,subcategory:search.subcategory,
+          appointmentType:search.appointmentType,date,time,places:search.people,checkedAt:now().toISOString()};
+        return onSlot(observation ?? {requestId:request.requestId}, offer, prepare);
+      },
+    });
+  }
+  async function checkNextRequest() {
+    if (typeof operator.inspectVisit !== "function" || operator.isBusy?.()) return;
+    const current = now();
+    const selected = await sql.begin(async tx => {
+      await tx`select pg_advisory_xact_lock(821706,3)`;
+      const [recent] = await tx`select 1 from booking_intake.france_visit_checks c
+        join booking_intake.requests r on r.id=c.request_id where r.profiles_test_only=${testOnly}
+          and c.started_at > ${new Date(+current - 30*60_000).toISOString()} limit 1`;
+      if (recent) return;
+      const rows = await tx`select r.id::text as id, centre.city, r.date_to::text as "dateTo",
+          to_char(r.time_to,'HH24:MI') as "timeTo"
+        from booking_intake.profile_handoff r cross join lateral unnest(r.cities) with ordinality centre(city,position)
+        left join booking_intake.france_visit_checks c on c.request_id=r.id and c.city=centre.city
+        where r.profiles_test_only=${testOnly} and not exists (select 1 from booking_private.applications a
+          where a.owner_id='fr-intake:' || r.id::text and a.request_key='fr_vfs' and a.status <> 'searching')
+        order by c.started_at nulls first, r.profiles_ready_at, r.id, centre.position`;
+      const row = rows.find(r => Object.hasOwn(cities,r.city) && searchPeriodOpen({...r,cities:[r.city]},current));
+      if (!row) return;
+      await tx`insert into booking_intake.france_visit_checks(request_id,city,started_at)
+        values (${row.id},${row.city},${current.toISOString()})
+        on conflict (request_id,city) do update set started_at=excluded.started_at`;
+      return row;
+    });
+    if (selected) return inspectRequest(selected.id, selected.city);
+  }
+  return {processSignals, recover, inspectRequest, checkNextRequest};
 }

@@ -1,7 +1,7 @@
 # F1 — Совместная запись, обновление окна и восстановление
 **Требования:** R03, R04, R05, R06, R11i, R13i
 **Зависит от:** 01, 02, 03
-**Зона:** telegram/bots/booking/service.mjs, store.mjs, tests/service.test.mjs, tests/store.test.mjs, supabase/migrations/20261201000100_private_booking.sql
+**Зона:** telegram/bots/booking/service.mjs, store.mjs, tests/service.test.mjs, tests/store.test.mjs, supabase/migrations/20261207144250_private_booking.sql
 **Волна:** 3
 **Ревью:** да — ремонт ветки
 **Модель:** сильная

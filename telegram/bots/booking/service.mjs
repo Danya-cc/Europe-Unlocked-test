@@ -1,4 +1,6 @@
 import { PDFDocument } from "pdf-lib";
+import { validDate, validTime } from "./slot-time.mjs";
+export { validDate, validTime } from "./slot-time.mjs";
 import { cities as franceCentres } from "../../../supabase/functions/booking-telegram/cities.mjs";
 
 export { vfsDashboard as VFS_LOGIN } from "../../../supabase/functions/booking-telegram/launch.mjs";
@@ -15,12 +17,6 @@ class BookingError extends Error {
 function requireValue(condition, message) {
   if (!condition) throw new BookingError(400, message);
 }
-export function validDate(value) {
-  if (typeof value !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(value + "T00:00:00Z");
-  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-}
-export const validTime = value => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 const localTime = (date, city) => clocks.get(zones.get(city)).format(date);
 // Окно начинается в нулевую секунду указанной минуты.
 const earliestStart = (date, city) => localTime(new Date(Math.ceil(date.getTime() / 60_000) * 60_000), city);
@@ -66,13 +62,17 @@ export function freshCheck(checkedAt, current) {
   return age >= 0 && age <= feedLifetime;
 }
 
-async function externalCall(operation) {
+async function externalCall(operation, timeoutMs = 60_000) {
+  const controller = new AbortController();
   let timer;
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Время ожидания ответа истекло.")), 60_000);
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Время ожидания ответа истекло."));
+    }, timeoutMs);
   });
   try {
-    return await Promise.race([Promise.resolve().then(operation), deadline]);
+    return await Promise.race([Promise.resolve().then(() => operation(controller.signal)), deadline]);
   } finally {
     clearTimeout(timer);
   }
@@ -232,6 +232,14 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     const locked = await store.claim(owner, record.id, record.revision, slot, checkedAt, record, calendarSignal);
     const next = (status, note) => store.transition(owner, locked.id, locked.revision, "attempting", status, { checkedAt, note });
     const unknown = () => next("uncertain", "Исход записи не подтверждён. Проверьте официальный кабинет перед любыми действиями.");
+    const slotStillFits = () => {
+      const current = currentTime();
+      return freshCheck(checkedAt, current) && availableForBooking(record.criteria, slot, current);
+    };
+    const waitForFreshSlot = () => store.transition(owner, record.id, locked.revision, "attempting", "searching", {
+      slot: null, checkedAt, note: "Данные окна устарели. Ожидаем следующую проверку."
+    });
+    if (!slotStillFits()) return waitForFreshSlot();
     let applicants;
     try {
       applicants = loadApplicants ? await loadApplicants(record) : record.criteria.applicants;
@@ -240,19 +248,14 @@ export function createBookingService({ store, provider, deliver, loadApplicants,
     } catch {
       return next("searching", "Не удалось прочитать анкеты всей группы для подготовки записи.");
     }
-    const current = currentTime();
-    if (!freshCheck(checkedAt, current) || !availableForBooking(record.criteria, slot, current)) {
-      return store.transition(owner, record.id, locked.revision, "attempting", "searching", {
-        slot: null, checkedAt, note: "Данные окна устарели. Ожидаем следующую проверку."
-      });
-    }
+    if (!slotStillFits()) return waitForFreshSlot();
     let result;
     try {
       const forProvider = loadApplicants ? { ...locked, criteria: { ...locked.criteria, applicants } } : locked;
       const attempt = { record:forProvider, slot, attemptKey:locked.id + ":" + locked.revision };
       // Customer applications always end at the visible review screen, including older auto-mode rows.
       result = locked.criteria.intakeRequestId
-        ? await externalCall(() => provider.prepare(attempt))
+        ? await externalCall(signal => provider.prepare({ ...attempt, signal }), provider.prepareTimeoutMs)
         : await externalCall(() => provider.book(attempt));
     } catch {
       return unknown();

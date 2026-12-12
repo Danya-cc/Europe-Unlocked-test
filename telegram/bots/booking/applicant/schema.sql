@@ -4,7 +4,7 @@ revoke all on schema applicant_intake from public;
 create table applicant_intake.forms (
   request_id bigint not null,
   applicant_no integer not null check (applicant_no >= 1),
-  route text not null check (route in ('fr_vfs','de_visametric','it_vms','it_almaviva')),
+  route text not null check (route = 'fr_vfs'),
   owner_tag bytea not null,
   passport_tag bytea not null,
   form_version integer not null default 1,

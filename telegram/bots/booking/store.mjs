@@ -138,12 +138,14 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
         }
         const capacityError = () => Object.assign(error(409, "Места из этой проверки уже распределены."), {code:"SLOT_CAPACITY"});
         const requestId = current.criteria.intakeRequestId;
-        if (requestId && calendarSignal) {
-          const [active] = await tx`select option_id,test_only from booking_intake.france_calendar_signals
-            where id=${calendarSignal.signalId} and available and checked_at=${calendarSignal.checkedAt} for share`;
+        if (requestId) {
+          const [active] = calendarSignal ? await tx`select option_id,test_only from booking_intake.france_calendar_signals
+            where id=${calendarSignal.signalId} and available and checked_at=${calendarSignal.checkedAt} for share`
+            : await tx`select visa_option_id as option_id, profiles_test_only as test_only from booking_intake.requests
+                where id=${requestId} and route='fr_vfs' and profiles_ready_at is not null for share`;
           if (!active) throw error(409, "Календарь уже изменился.");
           const closed = await tx`select 1 from booking_intake.france_calendar_signals
-            where id<>${calendarSignal.signalId} and test_only=${active.test_only} and option_id=${active.option_id}
+            where id is distinct from ${calendarSignal?.signalId ?? null}::bigint and test_only=${active.test_only} and option_id=${active.option_id}
               and city=${slot.city} and visit_date=${slot.date} and visit_time=${slot.time} and checked_at>=${checkedAt}
               and (not available or places<${size}) for share`;
           if (closed.length) throw error(409, "Источник уже отозвал это время для группы.");
@@ -156,7 +158,7 @@ export function createStore(sql, encryptionKey, { feedOperator, feedCategory } =
             where h.city=${slot.city} and h.visit_date=${slot.date} and h.visit_time=${slot.time}
               and r.visa_option_id=${active.option_id} and r.profiles_test_only=${active.test_only}
               and (a.status in ('attempting','needs_action') or (a.status='uncertain' and a.document is null)
-                or (a.document is not null and a.updated_at >= ${calendarSignal.checkedAt}))`;
+                or (a.document is not null and a.updated_at >= ${calendarSignal?.checkedAt ?? checkedAt}))`;
           if (held.places + size > slot.places) throw capacityError();
           await tx`insert into booking_intake.france_slot_holds (request_id,city,visit_date,visit_time)
             values (${requestId},${slot.city},${slot.date},${slot.time}) on conflict (request_id) do update

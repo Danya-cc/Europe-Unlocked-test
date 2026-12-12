@@ -1,3 +1,6 @@
+import { playwrightCommand } from './playwright-command.mjs';
+import { prepareCommand } from './prepare-command.mjs';
+import { vfsCommand } from './vfs-commands.mjs';
 import { routes } from './launch.mjs';
 import { answer, chatProfile } from '../../../telegram/bots/booking/applicant/chat.mjs';
 
@@ -48,6 +51,7 @@ function bookingProgress(row) {
   if (row.booking_status === 'attempting') return 'Подходящее время найдено. Готовим итоговую страницу VFS.';
   if (row.booking_status === 'needs_action') {
     const visit = row.slot_day && cities[row.slot_city] ? cities[row.slot_city].name + ', ' + readableDate(row.slot_day) + ' в ' + row.slot_time + ' по местному времени. ' : '';
+    if (row.review_by_operator) return 'Форма готова к проверке владельцем кабинета VFS. ' + visit + 'Визит ожидает ручного подтверждения.';
     return 'Заявка ждёт вашего нажатия. ' + visit + 'Проверьте данные и сборы на итоговой странице VFS. Последнюю кнопку нажимаете вы.';
   }
   if (row.booking_status === 'uncertain') return 'Нужно сверить результат с VFS. Повторная отправка приостановлена.';
@@ -63,6 +67,18 @@ function summary(id, row, compact = false) {
 }
 
 async function conversation(tx, owner, text, draft, config) {
+  async function pilotRequest(id) {
+    if (!config?.pilotEnabled) return false;
+    const [row] = await tx`select 1 from booking_intake.vfs_pilot
+      where singleton and owner_id=${owner} and request_id=${id}`;
+    return Boolean(row);
+  }
+  async function profile(id, ...args) {
+    if (!await pilotRequest(id)) return chatProfile(tx,owner,id,config,...args);
+    const [key] = await tx`select decrypted_secret from vault.decrypted_secrets where name='vfs_pilot_profile_key'`;
+    if (!key?.decrypted_secret) throw new Error('Pilot profile key missing');
+    return chatProfile(tx,owner,id,{...config,testOnly:false,encryptionKey:key.decrypted_secret},...args);
+  }
   function availableOptions(current) {
     return tx`select id, vfs_name, button_label from booking_intake.france_visa_options
       where category=${current.category} and centres @> ${tx.array(current.cities)}::text[] order by id`;
@@ -90,7 +106,7 @@ async function conversation(tx, owner, text, draft, config) {
     await tx`update booking_intake.dialogs set draft=${tx.json(draft)} where owner_id=${owner}`;
   }
   if (/^\/start(?:@europe_unlocked_bot)?(?:\s|$)/i.test(text)) {
-    if (draft?.step === 'profile') return chatProfile(tx,owner,draft.requestId,config,'resume');
+    if (draft?.step === 'profile') return profile(draft.requestId,'resume');
     return draft ? showPrompt(draft,'Продолжим незавершённую заявку.') :
       answer('Europe Unlocked · Виза во Францию\nВыберите удобные даты, затем заполните анкету каждого заявителя здесь, в личном чате.' +
         (config?.testOnly !== false ? '\nТестовый режим. Используйте только вымышленные данные.' : ''));
@@ -102,7 +118,8 @@ async function conversation(tx, owner, text, draft, config) {
       where owner_id=${owner} and route='fr_vfs' order by r.id desc limit 10`;
     const ready = rows.filter(row => row.profiles_ready_at && !row.profiles_test_only);
     if (ready.length && (await tx`select to_regclass('booking_private.applications') is not null as installed`)[0].installed) {
-      const states = await tx`select r.id, a.status as booking_status, a.document is not null as has_document
+      const states = await tx`select r.id, a.status as booking_status, a.document is not null as has_document,
+        (to_jsonb(r)->>'review_by_operator')::boolean as review_by_operator
         from booking_intake.requests r join booking_private.applications a
           on a.owner_id='fr-intake:' || r.id::text and a.request_key='fr_vfs'
         where r.owner_id=${owner} and r.id=any(${tx.array(ready.map(row=>String(row.id)))}::bigint[])`;
@@ -124,16 +141,25 @@ async function conversation(tx, owner, text, draft, config) {
     return answer(body,[...resume,...home]);
   }
   if (text === cancel[0] || text === '/cancel') {
-    if (draft?.step === 'profile') return chatProfile(tx,owner,draft.requestId,config,'cancel');
+    if (draft?.step === 'profile') return profile(draft.requestId,'cancel');
     return draft ? saveDraft(null) : answer('Открытого черновика нет.');
+  }
+  if (config?.pilotEnabled && /^\/vfs_pilot(?:@Europe_Unlocked_bot)?$/i.test(text)) {
+    const [pilot] = await tx`select request_id::text from booking_intake.vfs_pilot where singleton and owner_id=${owner}`;
+    if (!pilot) return answer('Пробная заявка доступна владельцу.');
+    if (pilot.request_id) return profile(pilot.request_id,'resume');
+    if (draft && draft.step !== 'profile') {
+      return showPrompt(draft,'Завершите выбор условий или отмените текущий черновик через /cancel.');
+    }
+    return saveDraft({...newDraft,pilot:true});
   }
   if (text === 'Новая заявка' || text === '/new') return draft && draft.step !== 'profile' ? showPrompt(draft) : saveDraft(newDraft);
   const chosen = /^Заполнить анкету №([1-9]\d{0,18})$/.exec(text);
   if (chosen) {
     if (draft && draft.step !== 'profile') return showPrompt(draft,'Сначала завершите выбор условий или отмените черновик через /cancel.');
-    return chatProfile(tx,owner,chosen[1],config,'resume');
+    return profile(chosen[1],'resume');
   }
-  if (draft?.step === 'profile') return chatProfile(tx,owner,draft.requestId,config,'answer',text);
+  if (draft?.step === 'profile') return profile(draft.requestId,'answer',text);
   if (!draft) return answer('Выберите «Новая заявка» или «Мои заявки».');
   switch (draft.step) {
     case 'city': {
@@ -172,15 +198,24 @@ async function conversation(tx, owner, text, draft, config) {
       const people = Number(text);
       if (!/^\d+$/.test(text) || !Number.isSafeInteger(people) || people < 1 || people > 2147483647) return showPrompt(draft,'Введите положительное целое число.');
       if (draft.cities.every(code=>draft.last < today(cities[code].zone))) return saveDraft({...draft,step:'from'});
+      if (draft.pilot) {
+        const [pilot] = await tx`select 1 from booking_intake.vfs_pilot where singleton
+          and owner_id=${owner} and request_id is null for update`;
+        if (!pilot) return answer('Пробная заявка уже выбрана. Отправьте /vfs_pilot.');
+        if (people !== 1) return showPrompt(draft,'Для пробной заявки укажите одного заявителя.');
+      }
       const route = draft.route || 'fr_vfs';
       const [row] = await tx`insert into booking_intake.requests (owner_id,cities,date_from,date_to,time_from,time_to,people,route,visa_option_id)
         values (${owner},${tx.array(draft.cities)},${draft.first},${draft.last},${draft.start},${draft.end},${people},${route},${draft.visaOptionId}) returning id`;
+      if (draft.pilot) await tx`update booking_intake.vfs_pilot set request_id=${row.id}
+        where singleton and owner_id=${owner}`;
       const saved = {...draft,id:row.id,route,people};
-      return chatProfile(tx,owner,String(row.id),config,'resume','','Заявка сохранена.\n' + summary(row.id,saved));
+      return profile(String(row.id),'resume','','Заявка сохранена.\n' + summary(row.id,saved));
     }
     default: throw new Error('Invalid intake state');
   }
 }
+
 
 export async function handleUpdate(sql, message, updateId, config) {
   if (message?.chat?.type !== 'private' || message.from?.is_bot || !Number.isSafeInteger(message.from?.id) ||
@@ -198,7 +233,15 @@ export async function handleUpdate(sql, message, updateId, config) {
       return prior.response;
     }
     if (Number(dialog.last_message_id) >= message.message_id) return null;
-    const response = await conversation(tx,owner,message.text.trim(),dialog.draft,config);
+    const input = message.text.trim();
+    const playwright = config?.pilotEnabled && /^\/vfs_playwright(?:@Europe_Unlocked_bot)?(?:\s+(\S+))?$/i.exec(input);
+    const prepare = /^\/vfs_prepare(?:@Europe_Unlocked_bot)?(?:\s+([1-9]\d{0,14})(?:\s+([a-z_]+))?)?$/i.exec(input);
+    const command = /^\/vfs_(login|status|monitor_start|monitor_status|monitor_stop)(?:@Europe_Unlocked_bot)?$/i.exec(input);
+    let response;
+    if (playwright) response = await playwrightCommand(tx, owner, playwright[1]?.toLowerCase(), message.date);
+    else if (prepare) response = await prepareCommand(tx, owner, updateId, message.date, prepare[1], prepare[2], config);
+    else if (command) response = await vfsCommand(tx, owner, updateId, command[1].toLowerCase(), message.date);
+    else response = await conversation(tx,owner,input,dialog.draft,config);
     await tx`update booking_intake.dialogs set last_message_id=${message.message_id} where owner_id=${owner}`;
     await tx`insert into booking_intake.replies (owner_id,update_id,response) values (${owner},${updateId},${tx.json(response)})`;
     await tx`delete from booking_intake.replies where created_at < now() - interval '3 days'`;
