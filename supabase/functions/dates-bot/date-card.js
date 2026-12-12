@@ -3,13 +3,15 @@ const dayFormat = new Intl.DateTimeFormat("ru", {
   month: "long",
   timeZone: "Europe/Moscow",
 });
+const weekdayFormat = new Intl.DateTimeFormat("ru", {weekday:"long",timeZone:"Europe/Moscow"});
+const availabilityNote = "Доступность мест может измениться. Актуальные даты и время можно проверить на сайте VFS Global.";
 
 function dateLabel(iso, year) {
   const label = dayFormat.format(new Date(iso + "T12:00:00Z"));
   return iso.startsWith(year + "-") ? label : label + " " + iso.slice(0,4);
 }
 
-export function categoryLabel(category) {
+function categoryLabel(category) {
   return category === "prime_time" ? "Prime Time" : "Обычная подача";
 }
 
@@ -27,7 +29,7 @@ export function closedSummary(city, seen, category, year) {
   return "🇫🇷 <b>" + city + " · Запись закрыта</b>" + type + " · " + labels.join(", ") + suffix;
 }
 
-export function appointmentSchedule(days, year, budget) {
+function appointmentSchedule(days, year, budget) {
   const sorted = [...days.keys()].sort();
   const lines = [];
   let length = 0;
@@ -36,7 +38,8 @@ export function appointmentSchedule(days, year, budget) {
     const visible = times.slice(0,12);
     const extra = times.length > visible.length ? " +" + (times.length - visible.length) : "";
     const hours = times.length ? " · " + visible.join(", ") + extra : "";
-    const line = "<b>" + dateLabel(iso,year) + "</b>" + hours;
+    const weekday = weekdayFormat.format(new Date(iso + "T12:00:00Z"));
+    const line = "• <b>" + dateLabel(iso,year) + ", " + weekday + "</b>" + hours;
     if (length + line.length + 1 > budget - 32) {
       lines.push("Ещё дат: " + (sorted.length-index));
       break;
@@ -45,4 +48,14 @@ export function appointmentSchedule(days, year, budget) {
     length += line.length + 1;
   }
   return lines.join("\n");
+}
+
+export function openCard(city, category, days, year) {
+  const header = [
+    "🇫🇷 <b>Появились места на визу во Францию</b>",
+    "📍 " + city + " · " + categoryLabel(category),
+    "📅 <b>Даты подачи</b>",
+  ].join("\n\n");
+  const schedule = appointmentSchedule(days,year,4096-header.length-availabilityNote.length-3);
+  return header + "\n" + schedule + "\n\n" + availabilityNote;
 }

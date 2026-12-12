@@ -1,4 +1,4 @@
-import { appointmentSchedule, categoryLabel, closedSummary } from "./date-card.js";
+import { closedSummary, openCard } from "./date-card.js";
 import { isDeepStrictEqual } from "node:util";
 
 export const channels = ["vfschecker", "vfsradar"];
@@ -203,7 +203,5 @@ export function renderGroup(group, now, freshOnly = false) {
   if (!dates.size) {
     return {body:closedSummary(city,posts.flatMap(p=>p.seen),group.category,year),at,open:false,reportedClosed:reportedDates.size===0};
   }
-  const header = "🇫🇷 <b>" + city + " · " + categoryLabel(group.category) + "</b>";
-  const schedule = appointmentSchedule(dates,year,4096-header.length-2);
-  return {body:header+"\n\n"+schedule,at,open:true};
+  return {body:openCard(city,group.category,dates,year),at,open:true};
 }

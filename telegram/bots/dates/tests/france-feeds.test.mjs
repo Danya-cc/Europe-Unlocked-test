@@ -149,16 +149,32 @@ test("a closure recorded only to the minute takes precedence over a simultaneous
   groups[0].posts["vfschecker/2"]=stored;
   assert.deepEqual(groupPosts(groups,[closed],since,stamp+30000),[]);
 });
-test("compact cards list dates and hours without a footer and show closure on one line",()=>{
+test("open cards use the agreed template and the original card retains a one-line closure",()=>{
   const body = "Казань\nPRIME TIME\n15:00: появились:\n2026-12-08: 10:45\n2027-01-09: 12:15";
   const groups=[];
   groupPosts(groups,[item("vfschecker",7,body)],since,stamp);
   const open=renderGroup(groups[0]);
-  assert.equal(open.body,"🇫🇷 <b>Казань · Prime Time</b>\n\n<b>8 декабря</b> · 10:45\n<b>9 января 2027</b> · 12:15");
+  assert.equal(open.body,[
+    "🇫🇷 <b>Появились места на визу во Францию</b>",
+    "",
+    "📍 Казань · Prime Time",
+    "",
+    "📅 <b>Даты подачи</b>",
+    "• <b>8 декабря, вторник</b> · 10:45",
+    "• <b>9 января 2027, суббота</b> · 12:15",
+    "",
+    "Доступность мест может измениться. Актуальные даты и время можно проверить на сайте VFS Global.",
+  ].join("\n"));
   groupPosts(groups,[item("vfschecker",7,body+"\nUPD(15:02): закончились...")],since,stamp+120000);
   const closed=renderGroup(groups[0]);
   assert.equal(closed.open,false);
   assert.equal(closed.body,"🇫🇷 <b>Казань · Запись закрыта</b> · Prime Time · 8 декабря, 9 января 2027");
+});
+test("dates without times have no time label or trailing separator",()=>{
+  const sample=item("vfsradar",1,radar);
+  const {body}=renderGroup({city:sample.city,category:sample.category,posts:{sample}});
+  assert.match(body,/📍 Казань · Обычная подача/);
+  assert.match(body,/• <b>8 декабря, вторник<\/b>\n• <b>10 декабря, четверг<\/b>\n\nДоступность мест/);
 });
 test("an unusually long calendar fits Telegram and escapes the city",()=>{
   const p=item("vfschecker",8,checker);
