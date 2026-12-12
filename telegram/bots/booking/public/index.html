@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Визовая запись · Europe Unlocked</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><div class="shell brand"><span class="monogram" aria-hidden="true">eu</span><strong>Europe Unlocked</strong><span class="brand-label">Личный кабинет</span></div></header>
+  <main class="shell">
+    <div class="heading"><div><p class="route">Россия → Франция</p><h1>Визовая запись</h1></div></div>
+    <div id="message" role="alert" hidden></div>
+    <p id="loading" role="status">Проверяем вход через Telegram…</p>
+    <div id="workspace" hidden>
+      <nav aria-label="Разделы кабинета">
+        <button type="button" data-nav="all">Мои заявки</button>
+        <button type="button" data-nav="attention">Требуют внимания</button>
+        <button type="button" data-nav="new">Новая заявка</button>
+      </nav>
+      <section id="view" aria-label="Содержание раздела" tabindex="-1"></section>
+    </div>
+    <noscript>Для работы личного кабинета включите JavaScript и откройте форму в Telegram.</noscript>
+  </main>
+  <template id="guide">
+    <aside class="guide">
+      <h3>Подготовка к подаче</h3>
+      <p class="integration"></p><p class="source"></p>
+      <p>Заполните анкету France-Visas. Вход, согласия и оплату проходите в официальном кабинете VFS. Условия заявки действуют для всей группы, по обычному туристическому тарифу.</p>
+      <div class="links"><a href="https://france-visas.gouv.fr/" target="_blank" rel="noopener noreferrer">Анкета France-Visas ↗</a>
+        <a data-vfs target="_blank" rel="noopener noreferrer">Кабинет VFS ↗</a></div>
+    </aside>
+  </template>
+  <template id="criteria">
+    <form autocomplete="off">
+      <div class="panel">
+        <h3>Заявители</h3>
+        <p>Введите данные каждого участника как в загранпаспорте. Для группы подбирается одно посещение.</p>
+        <div data-applicants></div>
+        <button class="secondary" type="button" data-add>Добавить заявителя</button>
+        <label>Контактная почта группы<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
+      </div>
+      <div class="panel">
+        <h3>Центры подачи</h3><p>Выберите один или несколько городов.</p>
+        <div class="choices"><label><input name="cities" value="moscow" type="checkbox">Москва</label>
+        <label><input name="cities" value="spb" type="checkbox">Санкт-Петербург</label>
+        <label><input name="cities" value="ekb" type="checkbox">Екатеринбург</label></div>
+      </div>
+      <div class="panel">
+        <h3>Когда удобно прийти</h3><p>Обе границы включены. Время местное для каждого центра.</p>
+        <div class="pair"><label>Первая дата<input name="dateFrom" type="date" required></label><label>Последняя дата<input name="dateTo" type="date" required></label></div>
+        <div class="pair"><label>Время с<input name="timeFrom" type="time" required></label><label>Время до<input name="timeTo" type="time" required></label></div>
+        <fieldset><legend>Дни недели</legend><div class="choices" data-weekdays></div></fieldset>
+        <fieldset><legend>Исключённые даты</legend>
+          <div class="row"><input aria-label="Добавить исключённую дату" name="excludeDate" type="date"><button type="button" class="secondary" data-exclude>Исключить дату</button></div>
+          <div class="choices" data-exclusions></div>
+        </fieldset>
+      </div>
+      <div class="panel">
+        <h3>Как действовать при совпадении</h3>
+        <label class="option"><input name="mode" type="radio" value="review" required><span>Проверить в кабинете VFS</span></label>
+        <label class="option"><input name="mode" type="radio" value="auto" required><span>Разрешить автоматическую запись строго по этим условиям</span></label>
+        <p data-mode-hint></p>
+      </div>
+      <div class="actions"><button class="primary" type="submit" data-save>Начать поиск</button><button type="button" class="secondary" data-cancel>Отмена</button></div>
+    </form>
+  </template>
+  <template id="applicant">
+    <fieldset class="person"><legend></legend>
+      <div class="pair"><label>Имя латиницей<input name="firstName" maxlength="100" required></label><label>Фамилия латиницей<input name="lastName" maxlength="100" required></label></div>
+      <div class="pair"><label>Номер паспорта<input name="passport" maxlength="32" required></label><label>Дата рождения<input name="birthDate" type="date" required></label></div>
+      <button class="text-button" type="button" data-remove>Убрать из формы</button>
+    </fieldset>
+  </template>
+  <template id="confirm">
+    <form class="panel" autocomplete="off">
+      <h3>Подтверждение из VFS</h3><p>Скачайте официальный PDF приёма в кабинете. Перенесите из него реквизиты и проверьте каждого участника.</p>
+      <label>Номер подтверждения<input name="reference" required maxlength="200"></label>
+      <label>Город из документа<select name="city" required></select></label>
+      <div class="pair"><label>Дата приёма<input name="date" type="date" required></label><label>Время в центре<input name="time" type="time" required></label></div>
+      <fieldset><legend>Участники для сверки с PDF</legend><ul data-group></ul></fieldset>
+      <label>Исходный PDF, до 10 МБ<input type="file" name="document" accept=".pdf,application/pdf" required></label>
+      <label class="option"><input name="attested" type="checkbox" required><span>Я сверила номер подтверждения, центр и город, дату, время, обычный туристический приём и паспорт каждого участника по исходному PDF.</span></label>
+      <button type="submit" class="primary">Сохранить и отправить PDF в личный чат</button>
+      <button type="button" class="secondary" data-cancel>Отмена</button>
+    </form>
+  </template>
+</body>
+</html>

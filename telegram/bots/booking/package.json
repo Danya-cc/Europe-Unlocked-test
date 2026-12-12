@@ -1,0 +1,27 @@
+{
+  "name": "europe-unlocked-private-booking",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "intake:once": "node applicant/run.mjs",
+    "intake:watch": "node applicant/run.mjs --watch",
+    "vfs:auth": "node applicant/vfs_auth.mjs",
+    "vfs:calendar": "node applicant/vfs_parser.mjs",
+    "vfs:fill": "node applicant/run.mjs --watch --vfs",
+    "vfs:prepare-worker": "node applicant/run.mjs --prepare-queue --vfs",
+    "vfs:visit": "node applicant/run.mjs --visit --vfs",
+    "test:vfs": "node --test tests/browser/vfs.test.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "libphonenumber-js": "1.13.18",
+    "pdf-lib": "1.17.1",
+    "playwright": "1.65.2",
+    "postgres": "3.4.10"
+  }
+}
