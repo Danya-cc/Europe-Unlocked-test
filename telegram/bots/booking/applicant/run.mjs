@@ -87,7 +87,10 @@ async function main() {
     throw Object.assign(new Error("Не настроено хранилище или Telegram для заявителей."), {code:"BOOKING_SETTINGS_REQUIRED"});
   }
   const ssl = pilotMode ? {rejectUnauthorized:true, ca:await readFile(env.VFS_PILOT_CA_FILE,"utf8")} : undefined;
-  const sql = postgres(env.BOOKING_DATABASE_URL, {max:3, prepare:false, ssl, connect_timeout:8, onnotice() {}});
+  const connect = options => postgres(env.BOOKING_DATABASE_URL, {
+    prepare:false, ssl, connect_timeout:8, onnotice() {}, ...options,
+  });
+  const sql = connect(preparationQueue ? {max:2, idle_timeout:30} : {max:3});
   let accountSession;
   let closing;
   const closeOperator = () => closing ??= Promise.resolve().then(() => operator.close?.())
@@ -134,8 +137,7 @@ async function main() {
       if (integration.calendar) console.info("Поток календаря запускается отдельно через vfs:calendar -- --watch <модуль> --live.");
       try {
         if (preparationQueue) {
-          await watchPrepareQueue({...options, operator:{...operator,
-            inspectVisit: details => operator.inspectVisitWithLogin(details, controller.signal)}}, env.BOOKING_OWNER_ID, controller.signal);
+          await watchPrepareQueue({...options, openAccount:connect}, env.BOOKING_OWNER_ID, controller.signal);
         } else if (directVisit) {
           const status = await intakeDispatcher(options).inspectRequest(requestId, city);
           if (status === "needs_action" || status === "uncertain") {

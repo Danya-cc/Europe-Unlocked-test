@@ -583,12 +583,34 @@ test('Telegram queues only the owner’s ready live request and the worker stops
   assert.match((await send('/vfs_prepare '+requestId+' omsk')).text,/Укажите один из городов/);
   assert.match((await send('/vfs_prepare '+requestId)).text,/поставлена в очередь/);
   assert.match((await send('/vfs_prepare '+requestId)).text,/ожидает обработчика/);
+  const interrupted=new AbortController();
+  let interruptedCount=0;
+  const broken={
+    environment:'live',singleAccount:true,prepare:()=>assert.fail('Unexpected preparation'),readConfirmation:async()=>null,
+    async inspectVisitWithLogin(_details, signal){
+      interruptedCount++;
+      const stopped=new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}));
+      await sql`select pg_terminate_backend(pid) from pg_locks where locktype='advisory'
+        and classid=821706 and objid=1 and objsubid=2 and granted`;
+      await stopped;
+      interrupted.abort();
+      signal.throwIfAborted();
+    },
+  };
+  await watchPrepareQueue({sql,openAccount:cluster.connect,profileKey:encryptionKey,bookingKey:encryptionKey,
+    operator:broken,deliver:()=>assert.fail('Unexpected delivery')},String(uid),
+    AbortSignal.any([interrupted.signal,AbortSignal.timeout(5000)]));
+  assert.equal(interruptedCount,1);
+  assert.ok(interrupted.signal.aborted);
+  assert.match((await send('/vfs_prepare')).text,/Подготовка прервана/);
+  assert.match((await send('/vfs_prepare '+requestId)).text,/поставлена в очередь/);
   const controller=new AbortController();
   const deadline=setTimeout(()=>controller.abort(),4500);
   let notifications=0, reviews=0;
   const operator={
     environment:'live',singleAccount:true,prepare:()=>assert.fail('Second form opened'),readConfirmation:async()=>null,
-    async inspectVisit({search,loadGroup,offerTime}) {
+    async inspectVisitWithLogin({search,loadGroup,offerTime}, signal) {
+      assert.equal(signal.aborted,false);
       assert.equal(search.city,'perm');
       assert.equal(search.requestId,requestId);
       const group=await loadGroup();
@@ -601,7 +623,7 @@ test('Telegram queues only the owner’s ready live request and the worker stops
     async waitForOwner() {controller.abort();},
   };
   try {
-    await watchPrepareQueue({sql,profileKey:encryptionKey,bookingKey:encryptionKey,operator,
+    await watchPrepareQueue({sql,openAccount:cluster.connect,profileKey:encryptionKey,bookingKey:encryptionKey,operator,
       deliver:()=>assert.fail('No official confirmation exists'),
       notifyReview:async (_owner,data)=>{assert.equal(data.time,'10:00'); notifications++;}},String(uid),controller.signal);
   } finally {clearTimeout(deadline);}

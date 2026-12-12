@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { validDate, validTime } from "../slot-time.mjs";
 import { telegramReviewPhoto } from "../telegram.mjs";
 import { authFile, dashboardBookingControl, loginRequiredFile, loginToDashboard, readVaultConnection, stateDir, vfsRoot } from "./vfs_auth.mjs";
-import { logFailure, openBrowser } from "./worker_runtime.mjs";
+import { logFailure, openBrowser, pilotEvent } from "./worker_runtime.mjs";
 
 const cityNames = {
   moscow: "Москве", spb: "Санкт Петербурге", ekb: "Екатеринбурге", vladivostok: "Владивостоке",
@@ -288,12 +288,16 @@ async function offeredTimes(page, search) {
 
 // Read only the ordinary UI in this group's current booking journey.
 export async function inspectVisitPage(page, {search, loadGroup, offerTime}, outputPath = reviewFile) {
+  pilotEvent("ROUTE");
   const routeControl = await selectRoute(page, search);
   const nearest = await nearestDay(page);
   if (!nearest || nearest > search.dateTo) return "no_match";
+  pilotEvent("LOAD_GROUP");
   const group = await loadGroup();
   if (!group.length || group.length !== search.people) throw new Error("Group changed");
+  pilotEvent("APPLICANTS");
   await enterGroup(page, routeControl, group);
+  pilotEvent("CALENDAR");
   await page.getByRole("radio", {name:"Выберите слот",exact:true}).check();
   const start = nearest > search.dateFrom ? nearest : search.dateFrom;
   const cursor = new Date(start + "T00:00:00Z");
@@ -319,7 +323,9 @@ export async function inspectVisitPage(page, {search, loadGroup, offerTime}, out
           const cancel = () => { void page.close().catch(() => {}); };
           signal?.addEventListener("abort",cancel,{once:true});
           try {
+            pilotEvent("TIME_SELECTION");
             await selectTime(page,time);
+            pilotEvent("REVIEW");
             const passports = await checkReview(page,slot,group,outputPath({...slot,requestId}));
             return {status:"awaiting_user",requestId,slot,passports};
           } finally {
@@ -392,6 +398,7 @@ const intake = {
     return this.useCabinet(undefined, page => inspectVisitPage(page, details));
   },
   async inspectVisitWithLogin(details, signal) {
+    pilotEvent("CHECK_ACCESS");
     const paused = await access(loginRequiredFile).then(() => true, error => {
       if (error.code !== "ENOENT") throw error;
       return false;
@@ -409,6 +416,7 @@ const intake = {
     let browser, page;
     const close = () => { void browser?.close().catch(() => {}); };
     try {
+      pilotEvent("OPEN_BROWSER");
       browser = await openBrowser();
       activeBrowser = browser;
       browser.once("disconnected", () => { occupied = false; activeBrowser = undefined; activeReview = undefined; });
@@ -469,6 +477,7 @@ const intake = {
     }
   },
   async notifyReview(_applicant, details) {
+    pilotEvent("NOTIFY_OWNER");
     try {
       const owner = process.env.BOOKING_OWNER_ID;
       const photo = await currentReviewPhoto(activeReview, reviewFile(details));

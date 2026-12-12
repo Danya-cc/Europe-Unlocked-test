@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { isMain, logFailure, openBrowser } from "./worker_runtime.mjs";
+import { isMain, logFailure, openBrowser, pilotEvent } from "./worker_runtime.mjs";
 
 export const vfsRoot = "https://visa.vfsglobal.com/rus/ru/fra/";
 export const stateDir = resolve(process.env.VFS_STATE_DIR || join(
@@ -127,21 +127,28 @@ export async function signInFromVault(page, loadLogin = async () => readVaultLog
 }
 
 export async function loginToDashboard(page, connection) {
+  pilotEvent("LOGIN_PAGE");
   const vault = Boolean(connection);
   const response = await page.goto(loginUrl, { waitUntil: "domcontentloaded" });
   if (response?.status() === 429) throw Object.assign(new Error(), {code:"VFS_ACCESS_PAUSED"});
   void page.getByText(/^(?:подтвердите капчу|confirm captcha|verify you are human)/i).first()
     .waitFor({ timeout: 10 * 60_000 })
-    .then(() => console.info("VFS показывает проверку для владельца в открытом окне."))
+    .then(() => {
+      pilotEvent("MANUAL_CHECK");
+      console.info("VFS показывает проверку для владельца в открытом окне.");
+    })
     .catch(() => {});
   if (vault) {
+    pilotEvent("LOGIN_FIELDS");
     await signInFromVault(page, () => readVaultLogin(connection));
     console.info("Поля входа заполнены. Ожидаю переход в кабинет.");
   }
   const dashboard = url => url.origin + url.pathname.replace(/\/$/, "") === vfsRoot + "dashboard";
+  pilotEvent("WAIT_DASHBOARD");
   await page.waitForURL(dashboard, { timeout: 10 * 60_000 });
   await dashboardBookingControl(page).waitFor({ timeout: 60_000 });
   if (!dashboard(new URL(page.url()))) throw new Error("Dashboard changed");
+  pilotEvent("DASHBOARD_READY");
 }
 
 export async function manualLogin({ vault = false } = {}) {
