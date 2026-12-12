@@ -1,4 +1,4 @@
-import { appointmentSchedule, closedSummary, observedTime } from "./date-card.js";
+import { appointmentSchedule, categoryLabel, closedSummary } from "./date-card.js";
 import { isDeepStrictEqual } from "node:util";
 
 export const channels = ["vfschecker", "vfsradar"];
@@ -166,12 +166,6 @@ function htmlText(value) {
   return value.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");
 }
 
-const sourceNames = new Map([["vfschecker","VFS Checker"],["vfsradar","VFS Radar"]]);
-const categoryLabels = new Map([
-  ["standard","Краткосрочная виза · Обычная подача"],
-  ["prime_time","Краткосрочная виза · Prime Time"]
-]);
-
 // Appointment dates and times belong to the local visa centre.
 const offsets = new Map([
   ["Калининград",2],["Самара",4],["Саратов",4],["Екатеринбург",5],["Пермь",5],
@@ -200,17 +194,13 @@ export function renderGroup(group, now, freshOnly = false) {
       else if (p.source==="vfschecker" || !dates.has(day)) dates.set(day,new Set(remaining));
     }
   }
-  const category = categoryLabels.get(group.category) ?? group.category;
-  const header = "🇫🇷 <b>Франция · " + htmlText(group.city) + "</b>\nVFS Global · " + htmlText(category);
+  const city = htmlText(group.city);
+  const year = today.slice(0,4);
   const at = posts.at(-1).at;
   if (!dates.size) {
-    return {body:closedSummary(htmlText(group.city),posts.flatMap(p=>p.seen),group.category==="prime_time"),at,open:false};
+    return {body:closedSummary(city,posts.flatMap(p=>p.seen),group.category,year),at,open:false};
   }
-  const sources = new Map(posts.map(p=>[p.source,p.id]));
-  const links = [...sources].map(([source,id])=>
-    '<a href="https://t.me/' + source + '/' + id + '">' + sourceNames.get(source) + '</a>');
-  const footer = "По данным " + links.join(" и ") + " на " + observedTime(at) + ".\n<i>Europe Unlocked · Свободные даты</i>";
-  const schedule = appointmentSchedule(dates, at, 4096-header.length-footer.length-4);
-  const body = [header,schedule,footer].join("\n\n");
-  return {body,at,open:dates.size>0};
+  const header = "🇫🇷 <b>" + city + " · " + categoryLabel(group.category) + "</b>";
+  const schedule = appointmentSchedule(dates,year,4096-header.length-2);
+  return {body:header+"\n\n"+schedule,at,open:true};
 }

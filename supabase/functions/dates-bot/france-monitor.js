@@ -1,4 +1,5 @@
 import {channels, freshMs, groupPosts, readFeed, renderGroup} from "./france-feeds.js";
+import {wasOpenCard} from "./date-card.js";
 
 const booking = "https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment";
 const botName = "Europe_Unlocked_Dates_bot";
@@ -41,7 +42,7 @@ async function savePoll(db, results, checkedAt) {
 }
 
 export function prepareDelivery(card, now) {
-  const opening = !card.message_id || !card.delivered_body?.includes("<b>Ближайшая подача</b>");
+  const opening = !card.message_id || !wasOpenCard(card.delivered_body);
   const formatted = renderGroup(card,now,opening);
   // Never send a closed alert or revive one on a stale update.
   if (opening && !formatted.open) return null;

@@ -1,53 +1,48 @@
-const zone = "Europe/Moscow";
-const dayFormat = new Intl.DateTimeFormat("ru", {day:"numeric", month:"long", timeZone:zone});
-const weekday = new Intl.DateTimeFormat("ru", {weekday:"long", timeZone:zone});
-const year = new Intl.DateTimeFormat("ru", {year:"numeric", timeZone:zone});
-const time = new Intl.DateTimeFormat("ru", {hour:"2-digit", minute:"2-digit", timeZone:zone});
-const months = ["январе","феврале","марте","апреле","мае","июне","июле","августе","сентябре","октябре","ноябре","декабре"];
+const dayFormat = new Intl.DateTimeFormat("ru", {
+  day: "numeric",
+  month: "long",
+  timeZone: "Europe/Moscow",
+});
 
-export function observedTime(at) {
-  return dayFormat.format(at) + ", " + time.format(at) + " мск";
+function dateLabel(iso, year) {
+  const label = dayFormat.format(new Date(iso + "T12:00:00Z"));
+  return iso.startsWith(year + "-") ? label : label + " " + iso.slice(0,4);
 }
 
-function appointmentTimes(times) {
-  const limit = 12;
-  const sorted = [...times].sort();
-  const visible = sorted.slice(0, limit).join(" · ");
-  return sorted.length > limit ? visible + "\nЕщё вариантов времени: " + (sorted.length-limit) : visible;
+export function categoryLabel(category) {
+  return category === "prime_time" ? "Prime Time" : "Обычная подача";
 }
 
-export function closedSummary(city, seen, primeTime) {
+export function wasOpenCard(body) {
+  // Recognize closing text already stored by previous releases.
+  return Boolean(body) && !body.includes(" · Запись закрыта</b>") &&
+    !body.includes("<b>Места на эти даты закончились</b>");
+}
+
+export function closedSummary(city, seen, category, year) {
   const days = [...new Set(seen)].sort();
-  const labels = days.slice(0,3).map(day=>dayFormat.format(new Date(day+"T12:00:00Z")));
-  const suffix = days.length>3 ? " и ещё " + (days.length-3) : "";
-  return "🇫🇷 <b>" + city + " · Запись закрыта</b>\n" +
-    (primeTime ? "Prime Time" : "Обычная подача") + " · " + labels.join(", ") + suffix;
+  const labels = days.slice(0,2).map(day=>dateLabel(day,year));
+  const suffix = days.length>2 ? " и ещё " + (days.length-2) : "";
+  const type = category === "prime_time" ? " · Prime Time" : "";
+  return "🇫🇷 <b>" + city + " · Запись закрыта</b>" + type + " · " + labels.join(", ") + suffix;
 }
 
-export function appointmentSchedule(days, observed, budget) {
-  const [first, ...others] = [...days.keys()].sort();
-  if (!first) throw new Error("An appointment schedule requires an available date");
-  const observedYear = year.format(observed);
-  const yearSuffix = iso => iso.slice(0,4) === observedYear ? "" : " " + iso.slice(0,4);
-  const firstDate = new Date(first + "T12:00:00Z");
-  const firstLabel = dayFormat.format(firstDate) + yearSuffix(first) + ", " + weekday.format(firstDate);
-  const firstTimes = appointmentTimes(days.get(first));
-  let body = "<b>Ближайшая подача</b>\n<b>" + firstLabel + "</b>\n" +
-    (firstTimes || "Часы приёма пока не указаны.");
-  let previousMonth = "";
-  for (const [i, iso] of others.entries()) {
-    const date = new Date(iso + "T12:00:00Z");
-    const month = iso.slice(0,7);
-    const heading = month === previousMonth ? "" :
-      "\n\n<b>Другие даты в " + months[date.getUTCMonth()] + yearSuffix(iso) + "</b>";
-    const hours = appointmentTimes(days.get(iso));
-    const line = "\n" + dayFormat.format(date) + " · " + weekday.format(date) + (hours ? " · " + hours : "");
-    if (body.length + heading.length + line.length > budget - 32) {
-      body += "\nЕщё дат: " + (others.length-i) + ".";
+export function appointmentSchedule(days, year, budget) {
+  const sorted = [...days.keys()].sort();
+  const lines = [];
+  let length = 0;
+  for (const [index, iso] of sorted.entries()) {
+    const times = [...days.get(iso)].sort();
+    const visible = times.slice(0,12);
+    const extra = times.length > visible.length ? " +" + (times.length - visible.length) : "";
+    const hours = times.length ? " · " + visible.join(", ") + extra : "";
+    const line = "<b>" + dateLabel(iso,year) + "</b>" + hours;
+    if (length + line.length + 1 > budget - 32) {
+      lines.push("Ещё дат: " + (sorted.length-index));
       break;
     }
-    body += heading + line;
-    previousMonth = month;
+    lines.push(line);
+    length += line.length + 1;
   }
-  return body;
+  return lines.join("\n");
 }

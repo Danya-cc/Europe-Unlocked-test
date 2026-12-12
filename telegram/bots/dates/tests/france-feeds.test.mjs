@@ -59,10 +59,14 @@ test("a close only edits the original alert, never sends a new one, and stale da
   assert.equal(close.message_id,230);
   assert.equal(close.is_open,false);
   assert.doesNotMatch(close.body,/Ближайшая подача|Места на эти даты закончились/);
+  card.delivered_body="<b>Франция · Казань</b>\n\n<b>Ближайшая подача</b>\n8 декабря";
+  assert.equal(prepareDelivery(card,stamp+600000).body,close.body);
   card.delivered_body=close.body;
   assert.equal(prepareDelivery(card,stamp+610000),null);
   card.posts.a=item("vfschecker",1,checker+"\nUPD(15:10): закончились...\nUPD(15:11): 2026-12-08 (15:00)");
   assert.equal(prepareDelivery(card,stamp+660000).is_open,true);
+  assert.equal(prepareDelivery(card,stamp+1000000),null);
+  card.delivered_body="<b>Места на эти даты закончились</b>";
   assert.equal(prepareDelivery(card,stamp+1000000),null);
 });
 
@@ -86,7 +90,7 @@ test("combines simultaneous reports and concrete times in one card across polls"
   assert.equal(body.match(/8 декабря/g).length,1);
   assert.match(body,/10:45/);
   assert.match(body,/10 декабря/);
-  assert.match(body,/t.me\/vfschecker\/2/);
+  assert.doesNotMatch(body,/t\.me|VFS Checker|VFS Radar|По данным/);
   assert.equal(groupPosts(groups,[item("vfsradar",1,radar)],since,stamp+2000).length,0);
 });
 test("edits remove dates even when radar had listed them, and handle reopening",()=>{
@@ -124,24 +128,18 @@ test("a closure recorded only to the minute takes precedence over a simultaneous
   groups[0].posts["vfschecker/2"]=stored;
   assert.deepEqual(groupPosts(groups,[closed],since,stamp+30000),[]);
 });
-test("Europe Unlocked cards highlight the nearest appointment and retain later hours, sources and closure",()=>{
+test("compact cards list dates and hours without a footer and show closure on one line",()=>{
   const body = "Казань\nPRIME TIME\n15:00: появились:\n2026-12-08: 10:45\n2027-01-09: 12:15";
   const groups=[];
   groupPosts(groups,[item("vfschecker",7,body)],since,stamp);
   const open=renderGroup(groups[0]);
-  assert.match(open.body,/<b>Франция · Казань<\/b>\nVFS Global · Краткосрочная виза · Prime Time/);
-  assert.match(open.body,/<b>Ближайшая подача<\/b>\n<b>8 декабря, вторник<\/b>\n10:45/);
-  assert.match(open.body,/<b>Другие даты в январе 2027<\/b>\n9 января · суббота · 12:15/);
-  assert.match(open.body,/<a href="https:\/\/t.me\/vfschecker\/7">VFS Checker<\/a> на 6 декабря, 15:00 мск/);
-  assert.match(open.body,/<i>Europe Unlocked · Свободные даты<\/i>$/);
+  assert.equal(open.body,"🇫🇷 <b>Казань · Prime Time</b>\n\n<b>8 декабря</b> · 10:45\n<b>9 января 2027</b> · 12:15");
   groupPosts(groups,[item("vfschecker",7,body+"\nUPD(15:02): закончились...")],since,stamp+120000);
   const closed=renderGroup(groups[0]);
   assert.equal(closed.open,false);
-  assert.match(closed.body,/Казань · Запись закрыта/);
-  assert.match(closed.body,/8 декабря, 9 января/);
-  assert.doesNotMatch(closed.body,/Ближайшая подача|10:45|12:15/);
+  assert.equal(closed.body,"🇫🇷 <b>Казань · Запись закрыта</b> · Prime Time · 8 декабря, 9 января 2027");
 });
-test("an unusually long calendar fits Telegram with valid markup and literal external labels",()=>{
+test("an unusually long calendar fits Telegram and escapes the city",()=>{
   const p=item("vfschecker",8,checker);
   p.slots={};
   for(let i=0;i<300;i++) {
@@ -149,12 +147,11 @@ test("an unusually long calendar fits Telegram with valid markup and literal ext
     p.slots[day]=["09:00","10:15","11:30","12:00"];
   }
   p.seen=Object.keys(p.slots);
-  const {body}=renderGroup({city:p.city,category:"type <X> & Y",posts:{p}});
+  const {body}=renderGroup({city:"Казань <X> & Y",category:"standard",posts:{p}});
   assert.ok(body.length<=4096);
-  assert.match(body,/type &lt;X&gt; &amp; Y/);
+  assert.match(body,/Казань &lt;X&gt; &amp; Y/);
   assert.match(body,/Ещё дат:/);
   assert.equal(body.match(/<b>/g).length,body.match(/<\/b>/g).length);
-  assert.match(body,/<\/i>$/);
 });
 test("reads a paged burst and changes across Moscow midnight",async()=>{
   const before=Date.parse("2026-12-06T20:59:00Z");
