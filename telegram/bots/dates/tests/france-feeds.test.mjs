@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {prepareDelivery} from "../../../../supabase/functions/dates-bot/france-monitor.js";
+import {prepareDelivery,sendClosureReply} from "../../../../supabase/functions/dates-bot/france-monitor.js";
 import {parseFeed,groupPosts,renderGroup,readFeed} from "../../../../supabase/functions/dates-bot/france-feeds.js";
 
 const stamp = Date.parse("2026-12-06T12:00:00Z");
@@ -46,7 +46,7 @@ test("a removal cannot promote stale dates into a new alert",()=>{
   assert.equal(renderGroup(group,stamp+901000,true).open,false);
 });
 
-test("a close only edits the original alert, never sends a new one, and stale data cannot reopen it",()=>{
+test("only a published open card schedules a closure reply, and stale data cannot reopen it",()=>{
   const card={city:"Казань",category:"standard",posts:{a:item("vfschecker",1,checker)}};
   const open=prepareDelivery(card,stamp);
   assert.equal(open.is_open,true);
@@ -58,6 +58,7 @@ test("a close only edits the original alert, never sends a new one, and stale da
   const close=prepareDelivery(card,stamp+600000);
   assert.equal(close.message_id,230);
   assert.equal(close.is_open,false);
+  assert.equal(close.queueClosureReply,true);
   assert.doesNotMatch(close.body,/Ближайшая подача|Места на эти даты закончились/);
   card.delivered_body="<b>Франция · Казань</b>\n\n<b>Ближайшая подача</b>\n8 декабря";
   assert.equal(prepareDelivery(card,stamp+600000).body,close.body);
@@ -68,6 +69,26 @@ test("a close only edits the original alert, never sends a new one, and stale da
   assert.equal(prepareDelivery(card,stamp+1000000),null);
   card.delivered_body="<b>Места на эти даты закончились</b>";
   assert.equal(prepareDelivery(card,stamp+1000000),null);
+  card.delivered_body=open.body;
+  card.posts.a=item("vfschecker",1,checker);
+  const expired=prepareDelivery(card,Date.parse("2026-12-10T12:00:00Z"));
+  assert.equal(expired.is_open,false);
+  assert.equal(expired.queueClosureReply,false);
+});
+
+test("the closure notice is a reply in the same topic with the approved text",async()=>{
+  const dest={chat_id:"-1000000000001",topic_id:6};
+  await sendClosureReply(async (_token,method,request)=>{
+    assert.equal(method,"sendMessage");
+    assert.equal(request.chat_id,dest.chat_id);
+    assert.equal(request.message_thread_id,dest.topic_id);
+    assert.deepEqual(request.reply_parameters,{message_id:230,allow_sending_without_reply:false});
+    assert.equal(request.text,"🇫🇷 <b>Запись на эти даты закрыта</b>\n\nВсе места из этой карточки заняты.\n\n🔔 Как только появятся новые даты подачи на визу во Францию, мы сообщим!");
+    return {chat:{id:dest.chat_id},message_thread_id:dest.topic_id,message_id:231,reply_to_message:{message_id:230}};
+  },"test-token",dest,"230");
+  await assert.rejects(sendClosureReply(async ()=>({
+    chat:{id:dest.chat_id},message_thread_id:dest.topic_id,message_id:231
+  }),"test-token",dest,"230"),/Unconfirmed closure reply/);
 });
 
 test("filters yesterday and elapsed hours in the centre's time zone, keeping date-only notices",()=>{

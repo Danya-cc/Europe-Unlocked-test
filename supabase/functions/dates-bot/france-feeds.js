@@ -177,6 +177,7 @@ export function renderGroup(group, now, freshOnly = false) {
   const posts = Object.values(group.posts).sort((a,b)=>
     Math.floor(a.at/60_000)-Math.floor(b.at/60_000) || Number(a.updated)-Number(b.updated) || a.at-b.at || a.id-b.id);
   const dates = new Map();
+  const reportedDates = new Set();
   const local = new Date((now ?? posts.at(-1).at) + (offsets.get(group.city) ?? 3)*3600000).toISOString();
   const today = local.slice(0,10);
   const clock = local.slice(11,16);
@@ -184,9 +185,11 @@ export function renderGroup(group, now, freshOnly = false) {
     // A feed closing a date only overrides older observations of that date.
     for (const day of p.seen) {
       if (!(day in p.slots)) {
+        reportedDates.delete(day);
         dates.delete(day);
         continue;
       }
+      reportedDates.add(day);
       if (day < today || (freshOnly && now-(p.older?.[day] ?? p.at) > freshMs)) continue;
       const times = p.slots[day];
       const remaining = day===today ? times.filter(time=>time>clock) : times;
@@ -198,7 +201,7 @@ export function renderGroup(group, now, freshOnly = false) {
   const year = today.slice(0,4);
   const at = posts.at(-1).at;
   if (!dates.size) {
-    return {body:closedSummary(city,posts.flatMap(p=>p.seen),group.category,year),at,open:false};
+    return {body:closedSummary(city,posts.flatMap(p=>p.seen),group.category,year),at,open:false,reportedClosed:reportedDates.size===0};
   }
   const header = "🇫🇷 <b>" + city + " · " + categoryLabel(group.category) + "</b>";
   const schedule = appointmentSchedule(dates,year,4096-header.length-2);

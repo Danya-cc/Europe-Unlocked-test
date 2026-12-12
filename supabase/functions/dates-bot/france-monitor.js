@@ -3,6 +3,11 @@ import {wasOpenCard} from "./date-card.js";
 
 const booking = "https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment";
 const botName = "Europe_Unlocked_Dates_bot";
+const closureNotice = [
+  "🇫🇷 <b>Запись на эти даты закрыта</b>",
+  "Все места из этой карточки заняты.",
+  "🔔 Как только появятся новые даты подачи на визу во Францию, мы сообщим!",
+].join("\n\n");
 
 async function savePoll(db, results, checkedAt) {
   return await db.begin(async tx => {
@@ -46,7 +51,8 @@ export function prepareDelivery(card, now) {
   const formatted = renderGroup(card,now,opening);
   // Never send a closed alert or revive one on a stale update.
   if (opening && !formatted.open) return null;
-  return {id:card.id,message_id:card.message_id,body:formatted.body,is_open:formatted.open};
+  return {id:card.id,message_id:card.message_id,body:formatted.body,is_open:formatted.open,
+    queueClosureReply: !opening && formatted.reportedClosed === true};
 }
 
 async function claimCard(db) {
@@ -105,10 +111,73 @@ async function deliverCards(db, tokenFor, telegram) {
         break;
       }
     }
-    await db`update dates_bot.cards set state='ready',message_id=${messageId},delivered_body=${card.body},retry_at=now() where id=${card.id}`;
+    await db`update dates_bot.cards set state='ready',message_id=${messageId},delivered_body=${card.body},retry_at=now(),
+      closure_reply_status=case when ${card.is_open} then null when ${card.queueClosureReply} then 'pending' else closure_reply_status end,
+      closure_reply_after=case when ${card.is_open} then null when ${card.queueClosureReply} then now() else closure_reply_after end
+      where id=${card.id}`;
     delivered++;
   }
-  return delivered;
+  return {delivered,closureReplies:await deliverClosureReplies(db,token,telegram,dest)};
+}
+
+async function claimClosureReply(db) {
+  return await db.begin(async tx => {
+    await tx`update dates_bot.cards set closure_reply_status='unknown'
+      where closure_reply_status='sending' and closure_reply_after<=now()`;
+    const [card] = await tx`select id,message_id from dates_bot.cards
+      where closure_reply_status='pending' and closure_reply_after<=now() and not is_open
+        and state='ready' and body=delivered_body and message_id is not null
+      order by closure_reply_after,id limit 1 for update skip locked`;
+    if (!card) return null;
+    const lease = new Date(Date.now()+90_000);
+    await tx`update dates_bot.cards set closure_reply_status='sending',closure_reply_after=${lease}
+      where id=${card.id}`;
+    return {...card,lease};
+  });
+}
+
+export async function sendClosureReply(telegram, token, dest, messageId) {
+  const result = await telegram(token,"sendMessage",{
+    chat_id:String(dest.chat_id),
+    message_thread_id:dest.topic_id,
+    reply_parameters:{message_id:Number(messageId),allow_sending_without_reply:false},
+    text:closureNotice,
+    parse_mode:"HTML",
+  });
+  if (String(result.chat?.id)!==String(dest.chat_id) || result.message_thread_id!==dest.topic_id ||
+      !Number.isSafeInteger(result.message_id) || result.reply_to_message?.message_id!==Number(messageId)) {
+    throw new Error("Unconfirmed closure reply");
+  }
+}
+
+async function deliverClosureReplies(db, token, telegram, dest) {
+  let sent = 0;
+  for (let i=0; i<4; i++) {
+    const card = await claimClosureReply(db);
+    if (!card) break;
+    let status = "sent";
+    let retryAfter = 0;
+    try {
+      await sendClosureReply(telegram,token,dest,card.message_id);
+      sent++;
+    } catch (err) {
+      const msg = String(err?.message ?? "");
+      const rateLimit = msg.match(/^sendMessage: .*retry after (\d+)/i);
+      if (rateLimit) {
+        status = "pending";
+        retryAfter = Number(rateLimit[1]);
+      } else {
+        // A timeout may occur after Telegram accepted the reply. Avoid duplicate messages.
+        status = msg.startsWith("sendMessage: ") ? "failed" : "unknown";
+      }
+      console.error("France closure reply",card.id,status);
+    }
+    await db`update dates_bot.cards set closure_reply_status=${status},
+      closure_reply_after=now()+(${retryAfter} * interval '1 second')
+      where id=${card.id} and closure_reply_status='sending' and closure_reply_after=${card.lease}`;
+    if (retryAfter) break;
+  }
+  return sent;
 }
 
 export async function collectFranceFeeds(db, tokenFor, telegram) {
@@ -117,6 +186,6 @@ export async function collectFranceFeeds(db, tokenFor, telegram) {
   const results = await Promise.allSettled(channels.map(channel=>
     readFeed(channel,Number(sources.find(s=>s.channel===channel)?.last_id ?? 0),+checkedAt)));
   const changed = await savePoll(db,results,checkedAt);
-  const delivered = await deliverCards(db,tokenFor,telegram);
-  return {sources:results.map((r,i)=>({channel:channels[i],ok:r.status==="fulfilled"})),changed,delivered};
+  const delivery = await deliverCards(db,tokenFor,telegram);
+  return {sources:results.map((r,i)=>({channel:channels[i],ok:r.status==="fulfilled"})),changed,...delivery};
 }
