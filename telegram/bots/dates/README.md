@@ -1,61 +1,39 @@
-# Europe Unlocked | Свободные даты
+# Europe Unlocked | Свободные даты во Франции
 
-Рабочий бот запущен в Supabase как Edge Function `dates-bot`. Telegram передаёт команды на её webhook. GitHub хранит исходный код и историю изменений. Для запроса снимка откройте личный чат с ботом и отправьте `/germany`.
+[@Europe_Unlocked_Dates_bot](https://t.me/Europe_Unlocked_Dates_bot) публикует свободные даты подачи на визу Франции в [теме «Свободные даты на визу»](https://t.me/c/5899788768/6/14). Источники — [@vfschecker](https://t.me/vfschecker) и [@vfsradar](https://t.me/vfsradar). Бот читает открытые сообщения и их правки. Доступность на сайте VFS Global он самостоятельно не проверяет.
 
-Бот [@Europe_Unlocked_Dates_bot](https://t.me/Europe_Unlocked_Dates_bot) подключён к [теме «Свободные даты на визу»](https://t.me/c/5899788768/6/14) в группе Europe Unlocked. Тестовая отправка в тему подтверждена. Московский мониторинг сохраняет черновики в закрытой таблице Supabase. Публикацией новых дат управляет флаг `enabled` в таблице доставки соответствующего источника.
+## Как появляются карточки
 
-Каждые пять минут задание `dates-moscow-source-previews` вызывает `POST /dates-bot/sources/collect` с одноразовым ключом. Сборщик читает открытые московские ленты [Франции](https://www.leafvisa.io/razdachi-slotov/franciya/moskva) и [Италии](https://www.leafvisa.io/razdachi-slotov/italiya/moskva), затем открывает активные карточки VFS Global, VMS на Толмачёвском и Almaviva. Короткие раздачи могут пройти между проверками. Для Германии требуется подтвердить доступ к календарю VisaMetric.
+- Каждые 30 секунд бот параллельно проверяет оба канала. Для публикации достаточно одного сообщения из любого канала. Сбой одного источника не мешает обработать второй.
+- Город берётся из сообщения без ограничения по списку городов. Бот распознаёт обычную краткосрочную подачу и Prime Time. Неизвестные категории пропускает. В типовых объявлениях нет отдельного поля страны, поэтому при смене тематики или формата каналов нужно проверить разбор сообщений.
+- Для новой карточки данные должны быть не старше пяти минут. Сообщения двух каналов об одном городе и категории с разницей до двух минут попадают в одну карточку. Совпадающие даты и время выводятся один раз.
+- Перед отправкой и при повторном открытии бот проверяет свежесть каждой даты. Удаление одной даты в источнике не обновляет время остальных. Прошедшие дни и часы отбрасываются по местному времени визового центра, для неизвестных городов используется московское время. Объявления с датой без точного времени допускаются.
+- При частичном закрытии бот обновляет доступные даты. При полном закрытии он сокращает старую карточку до двух строк с городом, статусом и датами, убирает кнопку записи. Отдельных уведомлений о закрытии нет. При статусе доставки `unknown` проверьте тему вручную перед повторной отправкой.
 
-В `posting.dates_source_previews` хранится последний результат по каждому оператору. В `drafts` лежат ссылка на наблюдение, категория, время источника, даты, часы и готовый текст с кнопкой официальной записи. Для черновика отметка доступности даты и время последнего наблюдения должны быть свежими (до 20 минут). Повторная проверка обновляет ту же строку. Статус `no_live_cards` означает, что в прочитанной ленте нет подходящей активной карточки. `stale` означает устаревшее наблюдение, `error` — ошибку проверки, `unverified` — отсутствие подтверждённого подключения.
+## Supabase
 
-Для просмотра черновиков в SQL Editor проекта:
+Задание `dates-france-monitor` вызывает `dates_bot.request_poll`. Функция создаёт одноразовый ключ на 90 секунд и отправляет его в заголовке `X-Dates-Ticket` на `POST /functions/v1/dates-bot/sources/collect`. Для отправки в Telegram используется секрет `TELEGRAM_DATES_BOT_TOKEN` или его псевдоним с именем бота.
 
-```sql
-select provider, checked_at, status, drafts, detail
-from posting.dates_source_previews
-order by provider;
-```
-
-## Личный скриншот VisaMetric
-
-Для развёртывания из репозитория задайте в секретах Edge Functions адрес страницы в `PAGE_URL` и ключ OCR.Space в `OCR_SPACE_API_KEY`.
-
-Основной сервис захвата — Microlink. Для резерва добавьте API-токен Browserless в секреты Edge Functions под именем `BROWSERLESS_API_TOKEN`. При исчерпании квоты Microlink, сетевом тайм-ауте или ошибке сервера бот однократно вызывает Browserless для того же фрагмента страницы. [API скриншотов Browserless](https://docs.browserless.io/rest-apis/screenshot-api)
-
-Команда `/germany` в личном чате присылает текст, распознанный OCR.Space. Для распознавания бот берёт нижние 40% снимка страницы во всю ширину и срезает нижние 75% этого фрагмента. Команда доступна получателю из `posting.dates_screenshot_recipient`. [Открыть бота в Telegram](https://t.me/Europe_Unlocked_Dates_bot?start=germany)
-
-При первом подключении после миграции и развёртывания функции администратор выполняет запрос в SQL Editor, подставив числовой ID получателя и URL проекта. Telegram разрешает боту начать отправку после того, как получатель хотя бы раз открыл с ним диалог и нажал «Старт».
-
-```sql
-with recipient as (
-  insert into posting.dates_screenshot_recipient(chat_id,setup_ticket,setup_until)
-  values (YOUR_TELEGRAM_USER_ID,gen_random_uuid(),now()+interval '2 minutes')
-  on conflict (singleton) do update set setup_ticket=excluded.setup_ticket,setup_until=excluded.setup_until
-  where posting.dates_screenshot_recipient.chat_id=excluded.chat_id
-  returning setup_ticket
-)
-select net.http_post(
-  url:='https://YOUR_PROJECT_REF.supabase.co/functions/v1/dates-bot/telegram/setup',
-  headers:=jsonb_build_object('Content-Type','application/json','X-Dates-Ticket',setup_ticket),
-  body:='{}'::jsonb, timeout_milliseconds:=100000
-) from recipient;
-```
-
-При подключении бот регистрирует webhook и отправляет первый результат распознавания. В `last_result` бот сохраняет статус. При `sent` поля `last_photo_id` и `last_sent_at` содержат номер текстового сообщения Telegram и время отправки. При `start_required` получатель может открыть бота по ссылке выше.
-
-## Расписание сбора черновиков
-
-Для включения расписания на новом развёртывании подставьте URL своего проекта после применения миграции и загрузки функции.
-
-```sql
-select cron.schedule('dates-moscow-source-previews', '*/5 * * * *',
-  $$select posting.request_dates_preview('https://YOUR_PROJECT_REF.supabase.co')$$);
-```
-
-| Где искать | Что там находится |
+| Таблица | Что хранит |
 | --- | --- |
-| [Функция бота в Supabase](../../../supabase/functions/dates-bot/index.ts) | Подключение к Telegram и обработка запросов |
-| [Шаблоны карточек](../../../supabase/functions/dates-bot/cards.js) | Группировка по стране, городу и типу записи, местное время приёма и кнопка записи |
-| [Обработка проверок](../../../supabase/functions/dates-bot/checks.js) | Предпросмотр, сравнение с предыдущей проверкой и сохранение новых карточек |
-| [Каталог стран и городов](../../../supabase/migrations/20261130152313_dates_catalog_and_cards.sql) | Франция, Германия и Италия, восемь городов подачи и статус каждой пары |
-| [Тесты карточек](tests/cards.test.mjs) | Примеры для одного и нескольких городов |
+| `dates_bot.sources` | Последнее прочитанное сообщение, время проверки и ошибку каждого канала |
+| `dates_bot.cards` | Данные источников, текст карточки, статус доставки и номер сообщения Telegram |
+| `dates_bot.destination` | Проверенного бота, чат и тему для публикаций |
+| `dates_bot.poll_ticket` | Одноразовый ключ очередного запуска |
+
+Схема `dates_archive` хранит прежние данные отдельно. Рабочая функция к ней не обращается. При переносе проекта миграция `20261206184916` требует уже настроенного старого задания `dates-moscow-source-previews`. Миграция `20261212095702` заменяет его заданием `dates-france-monitor` с тем же расписанием.
+
+## Проверка
+
+В SQL Editor проверьте время последнего успешного опроса каждого источника и активность задания.
+
+```sql
+select channel, last_ok, last_id, error from dates_bot.sources order by channel;
+select jobname, schedule, active from cron.job where jobname = 'dates-france-monitor';
+```
+
+Локальные тесты запускаются из корня проекта без отправки сообщений.
+
+```sh
+node --test telegram/bots/dates/tests/*.test.mjs
+```
