@@ -3,6 +3,7 @@ import {wasOpenCard} from "./date-card.js";
 
 const booking = "https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment";
 const botName = "Europe_Unlocked_Dates_bot";
+const closureReplyWindowSeconds = 10 * 60;
 const closureNotice = [
   "🇫🇷 <b>Запись на эти даты закрыта</b>",
   "Все места из этой карточки заняты.",
@@ -120,19 +121,37 @@ async function deliverCards(db, tokenFor, telegram) {
   return {delivered,closureReplies:await deliverClosureReplies(db,token,telegram,dest)};
 }
 
-async function claimClosureReply(db) {
+function closureDates(posts) {
+  return [...new Set(Object.values(posts).flatMap(post=>post.seen))].sort().join(",");
+}
+
+export async function claimClosureReply(db) {
   return await db.begin(async tx => {
+    // Serialize the duplicate check with the reservation across concurrent polls.
+    await tx`select pg_advisory_xact_lock(18645, 8)`;
     await tx`update dates_bot.cards set closure_reply_status='unknown'
       where closure_reply_status='sending' and closure_reply_after<=now()`;
-    const [card] = await tx`select id,message_id from dates_bot.cards
+    const cards = await tx`select id,message_id,city,category,posts from dates_bot.cards
       where closure_reply_status='pending' and closure_reply_after<=now() and not is_open
         and state='ready' and body=delivered_body and message_id is not null
-      order by closure_reply_after,id limit 1 for update skip locked`;
-    if (!card) return null;
-    const lease = new Date(Date.now()+90_000);
-    await tx`update dates_bot.cards set closure_reply_status='sending',closure_reply_after=${lease}
-      where id=${card.id}`;
-    return {...card,lease};
+      order by closure_reply_after,id limit 12 for update skip locked`;
+    for (const card of cards) {
+      const recent = await tx`select posts from dates_bot.cards where id<>${card.id}
+        and city=${card.city} and category=${card.category}
+        and closure_reply_status in ('sending','sent','unknown')
+        and closure_reply_after>now()-(${closureReplyWindowSeconds} * interval '1 second')`;
+      const dates = closureDates(card.posts);
+      if (recent.some(other=>closureDates(other.posts) === dates)) {
+        await tx`update dates_bot.cards set closure_reply_status=null,closure_reply_after=null
+          where id=${card.id}`;
+        continue;
+      }
+      const lease = new Date(Date.now()+90_000);
+      await tx`update dates_bot.cards set closure_reply_status='sending',closure_reply_after=${lease}
+        where id=${card.id}`;
+      return {id:card.id,message_id:card.message_id,lease};
+    }
+    return null;
   });
 }
 

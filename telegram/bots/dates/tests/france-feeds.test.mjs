@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {prepareDelivery,sendClosureReply} from "../../../../supabase/functions/dates-bot/france-monitor.js";
+import {claimClosureReply,prepareDelivery,sendClosureReply} from "../../../../supabase/functions/dates-bot/france-monitor.js";
 import {parseFeed,groupPosts,renderGroup,readFeed} from "../../../../supabase/functions/dates-bot/france-feeds.js";
 
 const stamp = Date.parse("2026-12-06T12:00:00Z");
@@ -89,6 +89,28 @@ test("the closure notice is a reply in the same topic with the approved text",as
   await assert.rejects(sendClosureReply(async ()=>({
     chat:{id:dest.chat_id},message_thread_id:dest.topic_id,message_id:231
   }),"test-token",dest,"230"),/Unconfirmed closure reply/);
+});
+
+test("skips a repeated closure reply and still claims a different set of dates",async()=>{
+  const city="Санкт-Петербург", category="standard";
+  const repeated={id:"checker/2",message_id:253,city,category,posts:{checker:{seen:["2026-12-16"]}}};
+  const other={id:"checker/3",message_id:254,city,category,posts:{checker:{seen:["2026-12-16","2026-12-21"]}}};
+  const first={posts:{checker:{seen:["2026-12-16"]},radar:{seen:["2026-12-16"]}}};
+  const writes=[];
+  const db={begin:async callback=>callback(async (parts,...args)=>{
+    const sql=parts.join("?");
+    if (sql.includes("select id,message_id,city,category,posts")) return [repeated,other];
+    if (sql.includes("select posts from")) {
+      assert.deepEqual(args.slice(1),[city,category,600]);
+      return [first];
+    }
+    if (sql.includes("set closure_reply_status=null")) writes.push(["skip",args[0]]);
+    if (sql.includes("set closure_reply_status='sending'")) writes.push(["send",args[1]]);
+    return [];
+  })};
+  const claim=await claimClosureReply(db);
+  assert.equal(claim.message_id,254);
+  assert.deepEqual(writes,[["skip","checker/2"],["send","checker/3"]]);
 });
 
 test("filters yesterday and elapsed hours in the centre's time zone, keeping date-only notices",()=>{
