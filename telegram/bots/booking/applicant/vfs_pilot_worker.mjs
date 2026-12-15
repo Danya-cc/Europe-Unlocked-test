@@ -21,8 +21,14 @@ try {
   }
   const args = [fileURLToPath(new URL("./run.mjs",import.meta.url)),"--prepare-queue","--vfs","--pilot"];
   if (checkOnly) args.push("--check-only");
+  const dbUrl = new URL(readProtected("pilot-database.dpapi"));
+  if (dbUrl.username !== "booking_vfs_pilot.glhdadrnivtjmtpyahem" || !dbUrl.hostname.endsWith(".pooler.supabase.com")) {
+    throw new Error("Wrong test database");
+  }
   const child = spawn(process.execPath,args,{stdio:"inherit",windowsHide:true,env:{...process.env,
-    BOOKING_DATABASE_URL:readProtected("pilot-database.dpapi"),
+    BOOKING_DATABASE_URL:dbUrl.href,
+    TEST_VFS_MANUAL_LOGIN:process.env.TEST_VFS_MANUAL_LOGIN ?? "1",
+    VFS_STATE_DIR:folder,
     BOOKING_INTAKE_BOT_TOKEN:checkOnly ? "probe-without-notifications" : readProtected("pilot-telegram.dpapi"),
     VFS_PILOT_CA_FILE:join(folder,"supabase-ca.crt"),
     VFS_PILOT_TELEGRAM_WINDOWS:"1",

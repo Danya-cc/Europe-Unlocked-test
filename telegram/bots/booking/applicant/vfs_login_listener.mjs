@@ -6,7 +6,7 @@ import { openEdgeLogin } from "./open_edge_login.mjs";
 import { logFailure } from "./worker_runtime.mjs";
 
 async function listen() {
-  const connection = await readVaultConnection();
+  const connection = await readVaultConnection("");
   let sql;
   let token = randomUUID();
   let result;
@@ -15,7 +15,7 @@ async function listen() {
     try {
       sql ??= postgres(connection.uri, {
         ssl: connection.ssl, max: 1, prepare: false, connect_timeout: 8, keep_alive: 5,
-        connection: { application_name: "europe-unlocked-vfs-login-listener" }, onnotice() {},
+        connection: { application_name: "europe-unlocked-test-vfs-login-listener" }, onnotice() {},
       });
       // connect_timeout only covers opening a socket. A VPN change can strand an existing query.
       const query = result

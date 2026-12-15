@@ -34,9 +34,12 @@ export async function saveSession(context, file = authFile) {
 const loginRole = "booking_vfs_owner_login";
 const runFile = promisify(execFile);
 
-export async function readVaultConnection(configured = process.env.BOOKING_DATABASE_URL) {
+export async function readVaultConnection(configured = process.env.TEST_VFS_OWNER_DATABASE_URL) {
   const url = configured ? new URL(configured) : null;
-  if (url && (url.username.split(".")[0] !== loginRole || url.password)) {
+  if (url && (url.username !== loginRole + ".glhdadrnivtjmtpyahem" || !url.hostname.endsWith(".pooler.supabase.com"))) {
+    throw Object.assign(new Error("Only the test project is allowed"), {code:"VFS_LOCAL_DB_MISMATCH"});
+  }
+  if (url?.password) {
     return { uri: configured, ssl: { rejectUnauthorized: true } };
   }
   if (process.platform !== "win32" || !process.env.LOCALAPPDATA) {
@@ -63,7 +66,7 @@ export async function readVaultConnection(configured = process.env.BOOKING_DATAB
   }
   const address = new URL(stored);
   address.password = "";
-  if (!stored.password || stored.username.split(".")[0] !== loginRole || (url && address.href !== url.href)) {
+  if (!stored.password || stored.username !== loginRole + ".glhdadrnivtjmtpyahem" || !stored.hostname.endsWith(".pooler.supabase.com") || (url && address.href !== url.href)) {
     throw Object.assign(new Error(), { code: "VFS_LOCAL_DB_MISMATCH" });
   }
   return { uri: stored.href, ssl: {
@@ -128,7 +131,7 @@ export async function signInFromVault(page, loadLogin = async () => readVaultLog
 
 export async function loginToDashboard(page, connection) {
   pilotEvent("LOGIN_PAGE");
-  const vault = Boolean(connection);
+  const vault = Boolean(connection) && !connection.manual;
   const response = await page.goto(loginUrl, { waitUntil: "domcontentloaded" });
   if (response?.status() === 429) throw Object.assign(new Error(), {code:"VFS_ACCESS_PAUSED"});
   void page.getByText(/^(?:подтвердите капчу|confirm captcha|verify you are human)/i).first()

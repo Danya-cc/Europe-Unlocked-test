@@ -90,7 +90,7 @@ Deno.serve(async (request: Request) => {
     if (!Number.isSafeInteger(update?.update_id) || !Number.isSafeInteger(message?.from?.id) ||
       message.from.is_bot || message.from.id <= 0 || message.chat?.id !== message.from.id ||
       message.chat.type !== "private" || typeof message.text !== "string") return new Response(null, { status: 200 });
-    const reply = await handleUpdate(sql, message, update.update_id, {pilotEnabled:true,vfsPreparationEnabled:true,testOnly:Deno.env.get("BOOKING_PROFILE_MODE") !== "live"});
+    const reply = await handleUpdate(sql, message, update.update_id, {pilotEnabled:true,vfsPreparationEnabled:true,testOnly:(Deno.env.get("BOOKING_PROFILE_MODE") ?? "live") !== "live"});
     if (reply) {
       await telegram(token, "sendMessage", {
         chat_id: message.chat.id, text: reply.text, reply_markup: reply.reply_markup,

@@ -404,7 +404,9 @@ const intake = {
       return false;
     });
     if (paused) throw Object.assign(new Error(), {code:"VFS_ACCESS_PAUSED"});
-    const login = await readVaultConnection(process.env.VFS_OWNER_DATABASE_URL || "");
+    const login = process.env.TEST_VFS_MANUAL_LOGIN === "1"
+      ? {manual:true}
+      : await readVaultConnection(process.env.TEST_VFS_OWNER_DATABASE_URL || "");
     return this.useCabinet(signal, page => inspectVisitPage(page, details), login);
   },
   async useCabinet(signal, work, login) {

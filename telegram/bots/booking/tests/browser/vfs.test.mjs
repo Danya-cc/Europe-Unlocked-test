@@ -378,3 +378,24 @@ test("two profiles reach review, exact slot selected, PNG sent only to owner, fi
   assert.equal(await page.evaluate(() => window.finalClicks),0);
   await assert.rejects(readFile(join(dir,"missing.png")),{code:"ENOENT"});
 });
+
+test("test worker rejects a different project before opening a database connection", async () => {
+  const { readVaultConnection } = await import("../../applicant/vfs_auth.mjs");
+  await assert.rejects(readVaultConnection("postgresql://booking_vfs_owner_login.other:fake@aws-1-eu-central-1.pooler.supabase.com:5432/postgres"),
+    {code:"VFS_LOCAL_DB_MISMATCH"});
+});
+
+test("manual login waits for the dashboard and leaves credentials to the owner", async () => {
+  const { loginToDashboard } = await import("../../applicant/vfs_auth.mjs");
+  let observed = false;
+  const button = {or(){ return this; }, async waitFor(){ observed = true; }};
+  const page = {
+    async goto(url){ assert.equal(url,vfsRoot+"login"); return {status:()=>200}; },
+    getByText(){ return {first:()=>({waitFor:async()=>{throw Error("no challenge");}})}; },
+    async waitForURL(check){ assert.equal(check(new URL(vfsRoot+"dashboard")),true); },
+    url:()=>vfsRoot+"dashboard",
+    getByRole(name){ assert.ok(["button","link"].includes(name)); return button; },
+  };
+  await loginToDashboard(page, {manual:true});
+  assert.equal(observed, true);
+});

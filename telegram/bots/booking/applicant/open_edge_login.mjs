@@ -10,7 +10,8 @@ export async function openEdgeLogin() {
     .find(path => existsSync(path));
   if (!executable) throw Object.assign(new Error("Microsoft Edge не найден."), { code: "EDGE_NOT_FOUND" });
 
-  const child = spawn(executable, ["--new-window", "https://visa.vfsglobal.com/rus/ru/fra/login"], {
+  const profile = join(process.env.LOCALAPPDATA, ".europe-unlocked-test", "vfs", "edge-login");
+  const child = spawn(executable, ["--user-data-dir=" + profile, "--new-window", "https://visa.vfsglobal.com/rus/ru/fra/login"], {
     detached: true, stdio: "ignore", windowsHide: false,
   });
   await once(child, "spawn");

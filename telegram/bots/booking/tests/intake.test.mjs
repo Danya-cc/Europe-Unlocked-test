@@ -217,6 +217,7 @@ test('pilot is limited to one owner application and uses its own key', async () 
   assert.match((await next(pilotOwner,'/vfs_prepare 123')).text,/Нет готовой пробной заявки/);
   assert.match((await next(pilotOwner,'/vfs_playwright on')).text,/включён/);
   assert.equal((await sql`select playwright_enabled from booking_intake.vfs_pilot`)[0].playwright_enabled,true);
+  assert.match((await next(pilotOwner,'/vfs_prepare 123')).text,/откройте \/vfs_pilot/);
   let requestId;
   for (const text of ['/vfs_pilot','Пермь','Краткосрочная виза','Другие краткосрочные визы',
     '01.05.2088','04.05.2088','Любое время','1','Согласен на сохранение','TEST','PERSON',

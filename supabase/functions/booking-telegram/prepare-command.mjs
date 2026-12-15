@@ -17,10 +17,13 @@ export async function prepareCommand(tx, owner, updateId, messageDate, requestId
   if (config?.vfsPreparationEnabled === false) {
     return {text:'Автоматическая подготовка VFS отключена. Для ручного входа в обычном Edge отправьте /vfs_login.'};
   }
-  const [pilot] = config?.pilotEnabled ? await tx`select playwright_enabled, playwright_changed_at
+  const [pilot] = config?.pilotEnabled ? await tx`select request_id::text, playwright_enabled, playwright_changed_at
     from booking_intake.vfs_pilot where singleton and owner_id=${owner}` : [];
   if (config?.pilotEnabled && !pilot) {
     return {text:'Пробная заявка недоступна. Для ручного входа отправьте /vfs_login.'};
+  }
+  if (pilot && requestId && pilot.request_id !== String(requestId)) {
+    return {text:'Нет готовой пробной заявки с этим номером. Для подготовки откройте /vfs_pilot. Обычные заявки доступны через /status.'};
   }
   if (pilot?.playwright_enabled === false) {
     if (requestId) {
