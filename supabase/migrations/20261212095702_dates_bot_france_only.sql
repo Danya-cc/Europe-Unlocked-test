@@ -42,7 +42,7 @@ as $function$
 declare
   token uuid := gen_random_uuid();
 begin
-  if project_url is null or project_url !~ '^https://[a-z]{20}\.supabase\.co$' then
+  if project_url is null or project_url <> 'https://glhdadrnivtjmtpyahem.supabase.co' then
     raise exception 'Invalid project URL';
   end if;
   insert into dates_bot.poll_ticket(singleton,ticket,expires_at)
@@ -61,12 +61,12 @@ declare
 begin
   select * into prior from cron.job where jobname = 'dates-moscow-source-previews';
   if found then
-    if prior.command not like 'select posting.request_dates_preview(%' or not prior.active then
+    if prior.command not like 'select posting.request_dates_preview(%' or prior.active then
       raise exception 'Review existing Dates Bot schedule before migration';
     end if;
     perform cron.unschedule(prior.jobid);
-    perform cron.schedule('dates-france-monitor',prior.schedule,
-      replace(prior.command,'posting.request_dates_preview','dates_bot.request_poll'));
+    perform cron.alter_job(cron.schedule('dates-france-monitor',prior.schedule,
+      replace(prior.command,'posting.request_dates_preview','dates_bot.request_poll')), active := false);
   end if;
 end
 $job$;

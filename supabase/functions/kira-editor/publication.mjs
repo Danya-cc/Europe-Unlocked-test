@@ -30,7 +30,7 @@ export async function publicationChoice(db, config, q, telegram) {
       await tx`update posting.telegram_replies set cancelled=true where version_id=${v.id}`;
       return {notice: "Публикация отменена. Черновик сохранён."};
     }
-    if (!editor.publication_channel) return {notice: "У бота пока не настроено право публикации."};
+    if (!editor.publication_channel || (globalThis.Deno && String(editor.publication_channel) !== Deno.env.get("TEST_POSTING_CHANNEL_ID"))) return {notice: "У бота пока не настроено право публикации."};
     await tx`insert into posting.publications(draft_id,version_id,approved_by) values(${v.draft_id},${v.id},${owner})`;
     await tx`update posting.drafts set status='sending' where id=${v.draft_id}`;
     return {v};

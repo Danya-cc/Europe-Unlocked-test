@@ -5,7 +5,7 @@ import {fileURLToPath} from "node:url";
 import {capturePilotToken} from "./vfs_pilot_token.mjs";
 
 const checkOnly = process.argv.includes("--check-only");
-const folder = join(process.env.LOCALAPPDATA, ".europe-unlocked", "vfs");
+const folder = join(process.env.LOCALAPPDATA, ".europe-unlocked-test", "vfs");
 const powershell = join(process.env.SystemRoot,"System32","WindowsPowerShell","v1.0","powershell.exe");
 
 function readProtected(name) {

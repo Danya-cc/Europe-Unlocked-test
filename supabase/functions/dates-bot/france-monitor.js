@@ -2,7 +2,7 @@ import {channels, freshMs, groupPosts, readFeed, renderGroup} from "./france-fee
 import {wasOpenCard} from "./date-card.js";
 
 const booking = "https://visa.vfsglobal.com/rus/ru/fra/book-an-appointment";
-const botName = "Europe_Unlocked_Dates_bot";
+const botName = "Europe_Unlocked_Dates_test_bot";
 const closureReplyWindowSeconds = 10 * 60;
 const closureNotice = [
   "🇫🇷 <b>Запись на эти даты закрыта</b>",
@@ -84,7 +84,7 @@ async function claimCard(db) {
 
 async function deliverCards(db, tokenFor, telegram) {
   const [dest] = await db`select chat_id,topic_id,bot_username from dates_bot.destination where singleton and test_message_id is not null`;
-  if (dest?.bot_username!==botName || String(dest.chat_id)!=="-1005899788768" || dest.topic_id!==6) throw new Error("Dates topic not configured");
+  if (dest?.bot_username!==botName || String(dest.chat_id)!==globalThis.Deno?.env.get("TEST_DATES_CHAT_ID") || String(dest.topic_id)!==globalThis.Deno?.env.get("TEST_DATES_TOPIC_ID")) throw new Error("Dates topic not configured");
   const token = tokenFor(botName);
   if (!token) throw new Error("Dates bot token missing");
   let delivered = 0;

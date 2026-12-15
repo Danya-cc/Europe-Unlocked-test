@@ -3,7 +3,7 @@ const app = window.Telegram?.WebApp;
 const initData = app?.initData || new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
 const grant = new URL(location.href).searchParams.get('form');
 const apiBase = location.origin === 'https://danya-cc.github.io'
-  ? 'https://mnynxmbigptxcvuqsste.supabase.co/functions/v1/booking-profile/' : '/';
+  ? 'https://glhdadrnivtjmtpyahem.supabase.co/functions/v1/booking-profile/' : '/';
 app?.ready();
 
 let index, testOnly;
@@ -90,4 +90,4 @@ get('profile').addEventListener('submit',async event=>{
   } catch (error) { showError(error); } finally { button.disabled=false; }
 });
 if (grant && initData) request('form').then(display).catch(error=>{get('status').textContent='';showError(error);});
-else get('status').textContent = 'Откройте анкету кнопкой в личном чате @Europe_Unlocked_bot.';
+else get('status').textContent = 'Откройте анкету кнопкой в личном чате @Europe_Unlocked_test_bot.';

@@ -105,7 +105,7 @@ async function conversation(tx, owner, text, draft, config) {
     draft = {...draft, resumeStep:draft.step, step:'category'};
     await tx`update booking_intake.dialogs set draft=${tx.json(draft)} where owner_id=${owner}`;
   }
-  if (/^\/start(?:@europe_unlocked_bot)?(?:\s|$)/i.test(text)) {
+  if (/^\/start(?:@europe_unlocked_test_bot)?(?:\s|$)/i.test(text)) {
     if (draft?.step === 'profile') return profile(draft.requestId,'resume');
     return draft ? showPrompt(draft,'Продолжим незавершённую заявку.') :
       answer('Europe Unlocked · Виза во Францию\nВыберите удобные даты, затем заполните анкету каждого заявителя здесь, в личном чате.' +
@@ -144,7 +144,7 @@ async function conversation(tx, owner, text, draft, config) {
     if (draft?.step === 'profile') return profile(draft.requestId,'cancel');
     return draft ? saveDraft(null) : answer('Открытого черновика нет.');
   }
-  if (config?.pilotEnabled && /^\/vfs_pilot(?:@Europe_Unlocked_bot)?$/i.test(text)) {
+  if (config?.pilotEnabled && /^\/vfs_pilot(?:@Europe_Unlocked_test_bot)?$/i.test(text)) {
     const [pilot] = await tx`select request_id::text from booking_intake.vfs_pilot where singleton and owner_id=${owner}`;
     if (!pilot) return answer('Пробная заявка доступна владельцу.');
     if (pilot.request_id) return profile(pilot.request_id,'resume');
@@ -234,9 +234,9 @@ export async function handleUpdate(sql, message, updateId, config) {
     }
     if (Number(dialog.last_message_id) >= message.message_id) return null;
     const input = message.text.trim();
-    const playwright = config?.pilotEnabled && /^\/vfs_playwright(?:@Europe_Unlocked_bot)?(?:\s+(\S+))?$/i.exec(input);
-    const prepare = /^\/vfs_prepare(?:@Europe_Unlocked_bot)?(?:\s+([1-9]\d{0,14})(?:\s+([a-z_]+))?)?$/i.exec(input);
-    const command = /^\/vfs_(login|status|monitor_start|monitor_status|monitor_stop)(?:@Europe_Unlocked_bot)?$/i.exec(input);
+    const playwright = config?.pilotEnabled && /^\/vfs_playwright(?:@Europe_Unlocked_test_bot)?(?:\s+(\S+))?$/i.exec(input);
+    const prepare = /^\/vfs_prepare(?:@Europe_Unlocked_test_bot)?(?:\s+([1-9]\d{0,14})(?:\s+([a-z_]+))?)?$/i.exec(input);
+    const command = /^\/vfs_(login|status|monitor_start|monitor_status|monitor_stop)(?:@Europe_Unlocked_test_bot)?$/i.exec(input);
     let response;
     if (playwright) response = await playwrightCommand(tx, owner, playwright[1]?.toLowerCase(), message.date);
     else if (prepare) response = await prepareCommand(tx, owner, updateId, message.date, prepare[1], prepare[2], config);

@@ -16,10 +16,8 @@ async function telegram(token: string, method: string, params: Record<string, un
 }
 
 function tokenFor(username: string) {
-  const aliases = ["TELEGRAM_DATES_BOT_TOKEN", username, username + "_TOKEN"];
-  const names = Object.keys(Deno.env.toObject());
-  const name = aliases.map(alias => names.find(n => n.toLowerCase() === alias.toLowerCase())).find(Boolean);
-  return name ? Deno.env.get(name)?.trim() : undefined;
+  return username === "Europe_Unlocked_Dates_test_bot"
+    ? Deno.env.get("TEST_DATES_BOT_TOKEN")?.trim() : undefined;
 }
 
 Deno.serve(async req => {

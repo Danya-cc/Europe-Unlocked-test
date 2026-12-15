@@ -10,9 +10,9 @@ Deno.serve(async request => {
   try {
     const [auth] = await sql`select 1 from booking_calendar.worker_key where singleton and secret::text=${key}`;
     if (!auth) return new Response(null,{status:403});
-    await checkCalendar(sql, () => readSource(Deno.env.get('VFS_CALENDAR_EXPORT_URL')));
+    await checkCalendar(sql, () => readSource(Deno.env.get('TEST_VFS_CALENDAR_EXPORT_URL')));
     await deliverAlert(sql, async (owner:string, text:string) => {
-      const botToken = Deno.env.get('Europe_Unlocked_bot');
+      const botToken = Deno.env.get('TEST_BOOKING_BOT_TOKEN');
       if (!botToken) throw Error('Telegram unavailable');
       await telegramReviewNotice({botToken,owner}, owner, text);
     });

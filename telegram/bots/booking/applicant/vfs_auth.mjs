@@ -7,7 +7,7 @@ import { isMain, logFailure, openBrowser, pilotEvent } from "./worker_runtime.mj
 
 export const vfsRoot = "https://visa.vfsglobal.com/rus/ru/fra/";
 export const stateDir = resolve(process.env.VFS_STATE_DIR || join(
-  process.env.LOCALAPPDATA || process.env.XDG_STATE_HOME || homedir(), ".europe-unlocked", "vfs"
+  process.env.LOCALAPPDATA || process.env.XDG_STATE_HOME || homedir(), ".europe-unlocked-test", "vfs"
 ));
 export const authFile = join(stateDir, "auth.json");
 export const loginRequiredFile = join(stateDir, "login-required");
@@ -42,7 +42,7 @@ export async function readVaultConnection(configured = process.env.BOOKING_DATAB
   if (process.platform !== "win32" || !process.env.LOCALAPPDATA) {
     throw Object.assign(new Error(), { code: "BOOKING_DATABASE_URL_MISSING" });
   }
-  const folder = join(process.env.LOCALAPPDATA, ".europe-unlocked", "vfs");
+  const folder = join(process.env.LOCALAPPDATA, ".europe-unlocked-test", "vfs");
   const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const command = [
     "$ErrorActionPreference='Stop'",

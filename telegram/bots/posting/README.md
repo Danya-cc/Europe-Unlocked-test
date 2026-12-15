@@ -2,7 +2,7 @@
 
 ## Личные черновики в Supabase
 
-Рабочий бот [@Europe_Unlocked_posting_bot](https://t.me/Europe_Unlocked_posting_bot) принимает текст в личном чате владельца. Отправьте тему или свои заметки. После ответа напишите правку обычным сообщением. Команда `/draft` возвращает последний черновик, `/new` начинает новый пост. Отправка в канал в облачном обработчике отсутствует.
+Рабочий бот [@Europe_Unlocked_posting_test_bot](https://t.me/Europe_Unlocked_posting_test_bot) принимает текст в личном чате владельца. Отправьте тему или свои заметки. После ответа напишите правку обычным сообщением. Команда `/draft` возвращает последний черновик, `/new` начинает новый пост. Отправка в канал в облачном обработчике отсутствует.
 
 После `/start` под полем ввода появится ряд кнопок «Новый пост», «Черновик» и «Помощь». Они вызывают те же действия, что и команды `/new`, `/draft` и `/help`. Кнопка «Черновик» показывает последнюю готовую версию текущего поста.
 
@@ -12,7 +12,7 @@ DeepSeek получает редакционное задание, гайд и �
 
 Для личного результата с одним въездом бот может приложить короткое проверенное пояснение отметок 01 и MULT со ссылкой на памятку ЕС. Рассказ о поездке пишет DeepSeek. Просьба оставить только личную историю отключает справку. Отдельный разбор условий выдачи или поручительства рассматривается по фактам самого задания.
 
-Функция [kira-editor](../../../supabase/functions/kira-editor/index.ts) работает в [проекте Europe Unlocked](https://supabase.com/dashboard/project/mnynxmbigptxcvuqsste/functions). Она читает ключи `Europe_Unlocked_posting_bot` и `DEEPSEEK_API_KEY` из Edge Function Secrets. ID владельца хранится в закрытой таблице `posting.telegram_editor`. Для этого режима локальный файл с ключами не требуется.
+Функция [kira-editor](../../../supabase/functions/kira-editor/index.ts) работает в [проекте Europe Unlocked](https://supabase.com/dashboard/project/glhdadrnivtjmtpyahem/functions). Она читает ключи `TEST_POSTING_BOT_TOKEN` и `TEST_DEEPSEEK_API_KEY` из Edge Function Secrets. ID владельца хранится в закрытой таблице `posting.telegram_editor`. Для этого режима локальный файл с ключами не требуется.
 
 ### Повторное развёртывание
 
@@ -37,7 +37,7 @@ DeepSeek получает редакционное задание, гайд и �
 
    | Переменная | Что указать |
    |---|---|
-   | `TELEGRAM_BOT_TOKEN` | Токен именно `@Europe_Unlocked_posting_bot` из BotFather |
+   | `TELEGRAM_BOT_TOKEN` | Токен именно `@Europe_Unlocked_posting_test_bot` из BotFather |
    | `DEEPSEEK_API_KEY` | Личный ключ DeepSeek API |
    | `TELEGRAM_OWNER_ID` | Числовой ID владельца из поля `message.from.id` в личном сообщении боту |
    | `TELEGRAM_CHANNEL_ID` | Числовой ID канала из поля `channel_post.chat.id` или `message.forward_origin.chat.id` для пересланного сообщения канала |

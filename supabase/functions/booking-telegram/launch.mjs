@@ -5,7 +5,7 @@ export const routes = {
   fr_vfs: 'Франция · VFS Global',
 };
 
-export const profilePage = 'https://danya-cc.github.io/europe-unlocked-form/';
+export const profilePage = 'https://danya-cc.github.io/europe-unlocked-test-form/';
 export const vfsDashboard = 'https://visa.vfsglobal.com/rus/ru/fra/dashboard';
 
 function signature(token, owner, payload) {

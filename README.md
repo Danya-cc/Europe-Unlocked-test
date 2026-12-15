@@ -1,3 +1,8 @@
+> **Europe Unlocked test** · [Тестовая база](https://supabase.com/dashboard/project/glhdadrnivtjmtpyahem) · [Тестовый бот](https://t.me/Europe_Unlocked_test_bot)
+>
+> Используйте вымышленные данные. Тестовая версия принимает анкеты прямо в Telegram.
+> Перед запуском прочитайте [настройки тестового проекта](TEST.md). Инструкции ниже описывают исходный проект.
+
 # Europe Unlocked
 
 Рабочий репозиторий Europe Unlocked. Основная ветка содержит код Telegram-ботов, функций Supabase и локального обработчика VFS Pilot.

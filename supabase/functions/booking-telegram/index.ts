@@ -2,8 +2,12 @@ import postgres from "npm:postgres@3.4.10";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { handleUpdate, markDelivered } from "./flow.mjs";
 
-const username = "Europe_Unlocked_bot";
-const webhookUrl = "https://mnynxmbigptxcvuqsste.supabase.co/functions/v1/booking-telegram";
+const username = "Europe_Unlocked_test_bot";
+const projectUrl = "https://glhdadrnivtjmtpyahem.supabase.co";
+if (Deno.env.get("SUPABASE_URL")?.replace(/\/$/, "") !== projectUrl) {
+  throw new Error("This deployment requires the Europe Unlocked test project");
+}
+const webhookUrl = projectUrl + "/functions/v1/booking-telegram";
 const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { max: 1, prepare: false, connect_timeout: 7, idle_timeout: 15 });
 
 class TelegramError extends Error {
@@ -34,7 +38,7 @@ async function telegram(token: string, method: string, body: Record<string, unkn
 }
 
 function webhookSecret(token: string) {
-  return createHmac("sha256", token).update("Europe Unlocked/booking-telegram/webhook/v1").digest("hex");
+  return createHmac("sha256", token).update("Europe Unlocked test/booking-telegram/webhook/v1").digest("hex");
 }
 
 async function webhookInfo(token: string) {
@@ -72,7 +76,7 @@ Deno.serve(async (request: Request) => {
   if (request.method !== "POST") return new Response(null, { status: 405 });
   const route = new URL(request.url).pathname.match(/^\/(?:functions\/v1\/)?booking-telegram(?:\/(inspect|connect))?\/?$/);
   if (!route) return new Response(null, { status: 404 });
-  const token = Deno.env.get(username)?.trim();
+  const token = Deno.env.get("TEST_BOOKING_BOT_TOKEN")?.trim();
   try {
     if (route[1]) return await administer(request, route[1], token);
     const supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";

@@ -1,8 +1,9 @@
--- Use the existing private ticket and destination. Preserve the existing job identity.
+-- A new test project has no manually created production polling job.
+-- Register the test schedule atomically, keeping external requests disabled.
 do $$
 declare job_id bigint;
 begin
-  select jobid into strict job_id from cron.job
-  where jobname = 'dates-moscow-source-previews' and command like '%request_dates_preview(%';
-  perform cron.alter_job(job_id, schedule := '30 seconds', active := true);
+  job_id := cron.schedule('dates-moscow-source-previews','30 seconds',
+    'select posting.request_dates_preview(''https://glhdadrnivtjmtpyahem.supabase.co'')');
+  perform cron.alter_job(job_id, active := false);
 end $$;

@@ -50,7 +50,7 @@ async function activate(req, db, config) {
   if (!granted.length) return json({ok: false}, 403);
 
   const me = await telegram(config.token, "getMe");
-  if (me.username?.toLowerCase() !== "europe_unlocked_posting_bot") return json({reason:"WRONG_BOT"}, 409);
+  if (me.username?.toLowerCase() !== "europe_unlocked_posting_test_bot") return json({reason:"WRONG_BOT"}, 409);
   const old = await telegram(config.token, "getWebhookInfo");
   if (old.url && old.url !== config.url) return json({reason:"DIFFERENT_WEBHOOK"}, 409);
   await telegram(config.token, "setWebhook", {
@@ -61,7 +61,7 @@ async function activate(req, db, config) {
   const status = {username: me.username, webhook: hook.url === config.url,
     allowed_updates: hook.allowed_updates, pending_updates: hook.pending_update_count};
   const target = await telegram(config.token, "getChat", {chat_id: channel});
-  if (target.type !== "channel" || target.username?.toLowerCase() !== channel.slice(1).toLowerCase())
+  if (String(target.id) !== globalThis.Deno?.env.get("TEST_POSTING_CHANNEL_ID") || target.type !== "channel" || target.username?.toLowerCase() !== channel.slice(1).toLowerCase())
     return json({reason:"WRONG_CHANNEL"}, 409);
   const member = await telegram(config.token, "getChatMember", {chat_id: target.id, user_id: me.id});
   status.can_publish = member.status === "creator" || (member.status === "administrator" && member.can_post_messages === true);

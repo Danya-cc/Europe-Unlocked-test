@@ -21,10 +21,19 @@ test('commands, independent polling, persistent pause and retried owner alert', 
       create table vfs_owner_auth.login_command (singleton boolean, owner_id bigint);
       insert into vfs_owner_auth.login_command values(true,17);
       create role booking_calendar_publisher; create schema booking_calendar;
-      create schema cron; create function cron.schedule(text,text,text) returns int language sql as 'select 1'`);
+      create schema cron;
+      create table cron.job(jobid bigint generated always as identity, jobname text primary key, active boolean default true);
+      create function cron.schedule(text,text,text) returns bigint language sql as $$
+        insert into cron.job(jobname) values ($1) returning jobid
+      $$;
+      create function cron.alter_job(bigint, active boolean) returns void language sql as $$
+        update cron.job set active = $2 where jobid = $1
+      $$`);
     const dir = new URL('../../../../supabase/migrations/',import.meta.url);
     const file = readdirSync(dir).find(name => name.endsWith('_france_calendar_monitor.sql'));
     await sql.unsafe(readFileSync(new URL(file,dir),'utf8'));
+    const [job] = await sql`select active from cron.job where jobname='booking-france-calendar'`;
+    assert.equal(job.active, false, 'test deployment must not start polling automatically');
     const command = (action,id=17) => calendarCommand(sql,id,'monitor_'+action,Math.floor(Date.now()/1000));
     assert.match((await command('start',18)).text,/владельцу/);
     assert.match((await command('status')).text,/выключен/);

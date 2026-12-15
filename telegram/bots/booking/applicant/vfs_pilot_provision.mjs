@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 
 const base = new URL(process.env.BOOKING_DATABASE_URL);
-if (base.username.split('.')[0] !== 'booking_vfs_owner_login') throw Error('Known login connection required');
+if (base.username !== 'booking_vfs_owner_login.glhdadrnivtjmtpyahem') throw Error('Known login connection required');
 if (base.protocol !== 'postgresql:' || !base.hostname.endsWith('.pooler.supabase.com')) throw Error('Expected Supabase pooler');
 const password = randomBytes(32).toString('base64url');
 base.username = base.username.replace(/^booking_vfs_owner_login/, 'booking_vfs_pilot');
@@ -11,7 +11,7 @@ base.password = password;
 const script = `
   $ErrorActionPreference='Stop'
   Import-Module ([IO.Path]::Combine($PSHOME,'Modules','Microsoft.PowerShell.Security','Microsoft.PowerShell.Security.psd1'))
-  $folder = Join-Path $env:LOCALAPPDATA '.europe-unlocked\\vfs'
+  $folder = Join-Path $env:LOCALAPPDATA '.europe-unlocked-test\\vfs'
   $target = Join-Path $folder 'pilot-database.dpapi'
   $secret = ConvertTo-SecureString -String $env:EUROPE_PILOT_DB_VALUE -AsPlainText -Force
   [IO.File]::WriteAllText($target, ($secret | ConvertFrom-SecureString))

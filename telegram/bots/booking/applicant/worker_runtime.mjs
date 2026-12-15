@@ -22,7 +22,7 @@ export function pilotErrorCode(error) {
 
 export function pilotEvent(stage, error) {
   if (!process.argv.includes("--pilot") || !process.env.LOCALAPPDATA || !/^[A-Z_]+$/.test(stage)) return;
-  const file = resolve(process.env.LOCALAPPDATA, ".europe-unlocked", "vfs", "pilot.log");
+  const file = resolve(process.env.LOCALAPPDATA, ".europe-unlocked-test", "vfs", "pilot.log");
   try {
     if (existsSync(file) && statSync(file).size > 256 * 1024) renameSync(file, file + ".1");
     appendFileSync(file, new Date().toISOString() + " " + stage + (error ? " " + pilotErrorCode(error) : "") + "\n", {mode:0o600});

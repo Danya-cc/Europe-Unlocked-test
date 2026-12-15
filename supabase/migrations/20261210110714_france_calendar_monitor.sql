@@ -29,7 +29,7 @@ begin
       and (blocked_until is null or blocked_until <= now()))
     or exists (select from booking_calendar.block_alerts where delivered_at is null and retry_at <= now()) then
     perform net.http_post(
-      url := 'https://mnynxmbigptxcvuqsste.supabase.co/functions/v1/france-calendar-monitor',
+      url := 'https://glhdadrnivtjmtpyahem.supabase.co/functions/v1/france-calendar-monitor',
       headers := jsonb_build_object('Content-Type', 'application/json', 'X-Calendar-Key',
         (select secret from booking_calendar.worker_key where singleton)),
       body := '{}'::jsonb, timeout_milliseconds := 45000);
@@ -38,3 +38,4 @@ end
 $$;
 revoke all on function booking_calendar.wake_monitor() from public, anon, authenticated, booking_calendar_publisher;
 select cron.schedule('booking-france-calendar', '* * * * *', 'select booking_calendar.wake_monitor()');
+select cron.alter_job((select jobid from cron.job where jobname='booking-france-calendar'), active := false);

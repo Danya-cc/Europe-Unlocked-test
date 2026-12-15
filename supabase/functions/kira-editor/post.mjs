@@ -1,5 +1,5 @@
 const contact = "@bi_bikado";
-export const channel = "@Europe_Unl0cked";
+export const channel = globalThis.Deno?.env.get("TEST_POSTING_CHANNEL") ?? "@Europe_Unl0cked";
 const contactLine = "⭐️ Если нужна помощь с визой или консультация, напишите мне в ЛС " + contact;
 const channelLine = channel + " · визы в Европу без мифов и лишней бюрократии";
 export const footer = contactLine + "\n\n" + channelLine;

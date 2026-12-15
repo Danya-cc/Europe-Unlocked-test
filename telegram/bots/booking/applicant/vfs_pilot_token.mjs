@@ -14,7 +14,7 @@ export async function capturePilotToken(folder,powershell) {
   <title>Europe Unlocked · Telegram</title>
   <style>body{margin:10vh auto;padding:24px;max-width:560px;font:18px system-ui;color:#182635}input,button{font:inherit;padding:9px;margin:8px 0}input{box-sizing:border-box;width:100%}label{display:block}</style>
   <h1>Europe Unlocked</h1><p>${note}</p>${done ? "" :
-    '<form method="post"><label for="token">Токен @Europe_Unlocked_bot</label><input id="token" name="token" type="password" autocomplete="off" required autofocus maxlength="180"><button type="submit">Проверить и сохранить</button></form>'}</html>`;
+    '<form method="post"><label for="token">Токен @Europe_Unlocked_test_bot</label><input id="token" name="token" type="password" autocomplete="off" required autofocus maxlength="180"><button type="submit">Проверить и сохранить</button></form>'}</html>`;
   // Preserve Origin on same-origin form POSTs without sending the setup URL to other sites.
   const headers={"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"same-origin",
     "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"};
@@ -50,8 +50,8 @@ export async function capturePilotToken(folder,powershell) {
       }
       const data=await response.json();
       if(!response.ok || data?.ok!==true)throw Error();
-      if(data?.result?.username?.toLowerCase()!=="europe_unlocked_bot") {
-        failure = "Этот токен принадлежит другому боту. Нужен токен @Europe_Unlocked_bot.";
+      if(data?.result?.username?.toLowerCase()!=="europe_unlocked_test_bot") {
+        failure = "Этот токен принадлежит другому боту. Нужен токен @Europe_Unlocked_test_bot.";
         throw Error();
       }
       failure = "Telegram подтвердил токен, но Windows не смог его сохранить.";

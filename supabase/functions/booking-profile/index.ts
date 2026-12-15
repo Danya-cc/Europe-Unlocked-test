@@ -11,7 +11,7 @@ async function handle(action: string, body: unknown) {
   if (!api) {
     const [key] = await sql`select decrypted_secret from vault.decrypted_secrets
       where name='booking_profile_encryption_v1'`;
-    api = createProfileApi({sql, botToken:Deno.env.get("Europe_Unlocked_bot")?.trim(),
+    api = createProfileApi({sql, botToken:Deno.env.get("TEST_BOOKING_BOT_TOKEN")?.trim(),
       encryptionKey:key?.decrypted_secret, hosted:{testOnly:Deno.env.get("BOOKING_PROFILE_MODE") !== "live"}});
   }
   return api(action,body);
